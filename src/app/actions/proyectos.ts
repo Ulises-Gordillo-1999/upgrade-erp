@@ -2,7 +2,7 @@
 
 import { db } from "@/db";
 import { proyectos, clientes, itemsProyecto, inventario, transacciones } from "@/db/schema";
-import { desc, asc, eq, inArray } from "drizzle-orm";
+import { desc, asc, eq, inArray, and, ilike } from "drizzle-orm";
 import {
   EstadoProyecto,
   Proyecto,
@@ -486,9 +486,15 @@ export async function cerrarProyectoConLiquidacion(data: {
       .returning();
 
     // 5. Registrar cobro en finanzas si fue solicitado
+    // IMPORTANTE: Filtrar estrictamente por tipo 'Ingreso' y descripción 'Liquidación Cierre de Obra%'
+    // para NUNCA sobreescribir Egresos (gastos de materiales) ni otros movimientos vinculados al proyecto.
     if (data.registrar_transaccion && Number(proyectoActualizado.total_final || 0) > 0) {
       const transaccionExistente = await db.query.transacciones.findFirst({
-        where: eq(transacciones.proyecto_id, data.proyecto_id),
+        where: and(
+          eq(transacciones.proyecto_id, data.proyecto_id),
+          eq(transacciones.tipo, "Ingreso"),
+          ilike(transacciones.descripcion, "Liquidación Cierre de Obra%")
+        ),
       });
 
       if (transaccionExistente) {

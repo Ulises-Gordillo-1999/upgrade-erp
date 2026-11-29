@@ -579,7 +579,11 @@ export function CerrarObraModal({
                   className="min-h-[44px] col-span-2 sm:col-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-lg shadow-emerald-950/20 dark:shadow-emerald-950/40 active:scale-[0.98] transition-all"
                 >
                   {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>Confirmar Liquidación y Descontar Stock</span>
+                  <span>
+                    {isFinalizado
+                      ? "Actualizar Liquidación y Registrar Cobro"
+                      : "Confirmar Liquidación y Descontar Stock"}
+                  </span>
                 </button>
               </div>
             </form>
