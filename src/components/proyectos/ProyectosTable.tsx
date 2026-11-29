@@ -395,9 +395,7 @@ export function ProyectosTable({ proyectos, isSuperAdmin }: Props) {
           </div>
         ) : (
           filteredProyectos.map((proyecto) => {
-            const isLiquidado = Boolean(
-              proyecto.stock_descontado || proyecto.estado === "Finalizado"
-            );
+            const isLiquidado = Boolean(proyecto.stock_descontado);
             const badgeMeta = getEstadoBadge(proyecto.estado as EstadoProyecto);
             const montoFinal =
               proyecto.total_final && proyecto.total_final > 0
@@ -553,9 +551,7 @@ export function ProyectosTable({ proyectos, isSuperAdmin }: Props) {
                 </tr>
               ) : (
                 filteredProyectos.map((proyecto) => {
-                  const isLiquidado = Boolean(
-                    proyecto.stock_descontado || proyecto.estado === "Finalizado"
-                  );
+                  const isLiquidado = Boolean(proyecto.stock_descontado);
                   const badgeMeta = getEstadoBadge(
                     proyecto.estado as EstadoProyecto
                   );

@@ -65,6 +65,7 @@ export default async function ProyectoDetallePage({
   }
 
   const isFinalizado = proyecto.estado === "Finalizado";
+  const isLiquidado = Boolean(proyecto.stock_descontado);
   const isPendiente =
     proyecto.estado === "Pendiente_Aprobacion_Cliente" ||
     proyecto.estado === "Borrador_Bot";
@@ -95,7 +96,7 @@ export default async function ProyectoDetallePage({
                 proyecto.clientes?.nombre_razon_social || "Cliente General"
               }
               items={items}
-              isFinalizado={isFinalizado}
+              isFinalizado={isLiquidado}
               totalEstimado={proyecto.total_estimado || 0}
               totalFinal={proyecto.total_final || 0}
             />
@@ -107,7 +108,7 @@ export default async function ProyectoDetallePage({
                 nombreCliente={
                   proyecto.clientes?.nombre_razon_social || "este proyecto"
                 }
-                isLiquidado={Boolean(proyecto.stock_descontado || isFinalizado)}
+                isLiquidado={isLiquidado}
                 redirectToProyectos={true}
                 variant="button"
               />
@@ -136,6 +137,12 @@ export default async function ProyectoDetallePage({
                   <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Obra Finalizada
+                  </span>
+                )}
+                {isFinalizado && !isLiquidado && (
+                  <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                    <Clock className="w-3.5 h-3.5" />
+                    Pendiente de Liquidar
                   </span>
                 )}
               </div>
@@ -213,7 +220,7 @@ export default async function ProyectoDetallePage({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {!isFinalizado && (
+            {!isLiquidado && (
               <AddItemModal proyectoId={id} inventarioDisponible={inventario} />
             )}
           </div>
@@ -221,7 +228,7 @@ export default async function ProyectoDetallePage({
 
         {/* Tip explicativo */}
         <div className="space-y-2">
-          {hayConsumibles && !isFinalizado && (
+          {hayConsumibles && !isLiquidado && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-300/90 text-xs flex items-center gap-2.5">
               <Info className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span>
@@ -297,7 +304,7 @@ export default async function ProyectoDetallePage({
                         >
                           {item.inventario?.tipo}
                         </span>
-                        {!isFinalizado && (
+                        {!isLiquidado && (
                           <DeleteItemButton id={item.id} proyecto_id={id} />
                         )}
                       </div>
@@ -343,7 +350,7 @@ export default async function ProyectoDetallePage({
                           cantidadEstimada={item.cantidad_estimada || 0}
                           cantidadRealInicial={item.cantidad_real}
                           tipoItem={item.inventario?.tipo}
-                          isProyectoFinalizado={isFinalizado}
+                          isProyectoFinalizado={isLiquidado}
                         />
                       </div>
                       <div className="text-right shrink-0">
@@ -511,7 +518,7 @@ export default async function ProyectoDetallePage({
                               cantidadEstimada={item.cantidad_estimada || 0}
                               cantidadRealInicial={item.cantidad_real}
                               tipoItem={item.inventario?.tipo}
-                              isProyectoFinalizado={isFinalizado}
+                              isProyectoFinalizado={isLiquidado}
                             />
                           </div>
                         </td>
@@ -524,7 +531,7 @@ export default async function ProyectoDetallePage({
                         </td>
 
                         <td className="px-4 py-3.5 text-right">
-                          {!isFinalizado && (
+                          {!isLiquidado && (
                             <DeleteItemButton id={item.id} proyecto_id={id} />
                           )}
                         </td>
@@ -648,7 +655,7 @@ export default async function ProyectoDetallePage({
               proyecto.clientes?.nombre_razon_social || "Cliente General"
             }
             items={items}
-            isFinalizado={isFinalizado}
+            isFinalizado={isLiquidado}
             totalEstimado={proyecto.total_estimado || 0}
             totalFinal={proyecto.total_final || 0}
           />

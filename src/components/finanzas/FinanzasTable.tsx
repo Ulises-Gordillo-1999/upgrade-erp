@@ -27,6 +27,7 @@ import { formatFechaHoraArgentina, getPeriodoMesArgentina, getArgentinaParts } f
 
 import { CategoriaFinanzas } from "@/types/database";
 import { ComprobanteViewerModal } from "./ComprobanteViewerModal";
+import { PeriodoFilterDropdown } from "./PeriodoFilterDropdown";
 
 interface TransaccionItem {
   id: string;
@@ -80,7 +81,7 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
     categoriaFiltro !== "todas" ||
     estadoFiltro !== "todos" ||
     monedaFiltro !== "todas" ||
-    periodoFiltro !== "todos" ||
+    periodoFiltro !== "este_mes" ||
     fechaDesde !== "" ||
     fechaHasta !== "";
 
@@ -90,7 +91,7 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
     setCategoriaFiltro("todas");
     setEstadoFiltro("todos");
     setMonedaFiltro("todas");
-    setPeriodoFiltro("todos");
+    setPeriodoFiltro("este_mes");
     setFechaDesde("");
     setFechaHasta("");
   };
@@ -142,19 +143,42 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
       if (t.fecha_transaccion && periodoFiltro !== "todos") {
         const fechaTx = new Date(t.fecha_transaccion);
         const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, "0");
 
-        if (periodoFiltro === "este_mes") {
+        if (periodoFiltro === "hoy") {
+          const partsNow = getArgentinaParts(now);
+          const partsTx = getArgentinaParts(fechaTx);
+          if (
+            partsTx.year !== partsNow.year ||
+            partsTx.month !== partsNow.month ||
+            partsTx.day !== partsNow.day
+          ) {
+            return false;
+          }
+        } else if (periodoFiltro === "ultimos_7") {
+          const limit = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+          if (fechaTx < limit) return false;
+        } else if (periodoFiltro === "este_mes") {
           const { startOfMonth, endOfMonth } = getPeriodoMesArgentina(now);
           if (fechaTx < startOfMonth || fechaTx > endOfMonth) return false;
         } else if (periodoFiltro === "mes_anterior") {
           const parts = getArgentinaParts(now);
           const prevMonth = parts.month === 1 ? 12 : parts.month - 1;
           const prevYear = parts.month === 1 ? parts.year - 1 : parts.year;
-          const pad = (n: number) => String(n).padStart(2, "0");
           const start = new Date(`${prevYear}-${pad(prevMonth)}-01T00:00:00.000-03:00`);
           const lastDay = new Date(prevYear, prevMonth, 0).getDate();
           const end = new Date(`${prevYear}-${pad(prevMonth)}-${pad(lastDay)}T23:59:59.999-03:00`);
           if (fechaTx < start || fechaTx > end) return false;
+        } else if (periodoFiltro.startsWith("mes:")) {
+          const [yStr, mStr] = periodoFiltro.replace("mes:", "").split("-");
+          const y = parseInt(yStr, 10);
+          const m = parseInt(mStr, 10);
+          if (!isNaN(y) && !isNaN(m)) {
+            const start = new Date(`${y}-${pad(m)}-01T00:00:00.000-03:00`);
+            const lastDay = new Date(y, m, 0).getDate();
+            const end = new Date(`${y}-${pad(m)}-${pad(lastDay)}T23:59:59.999-03:00`);
+            if (fechaTx < start || fechaTx > end) return false;
+          }
         } else if (periodoFiltro === "ultimos_30") {
           const limit = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
           if (fechaTx < limit) return false;
@@ -248,6 +272,10 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
 
   const getPeriodoLabel = () => {
     switch (periodoFiltro) {
+      case "hoy":
+        return "Hoy";
+      case "ultimos_7":
+        return "Últimos 7 días";
       case "este_mes":
         return "Este Mes";
       case "mes_anterior":
@@ -261,6 +289,17 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
       case "personalizado":
         return `Rango Personalizado: ${fechaDesde || "Inicio"} al ${fechaHasta || "Fin"}`;
       default:
+        if (periodoFiltro.startsWith("mes:")) {
+          const [yStr, mStr] = periodoFiltro.replace("mes:", "").split("-");
+          const meses = [
+            "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+            "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+          ];
+          const m = parseInt(mStr, 10);
+          if (!isNaN(m) && m >= 1 && m <= 12) {
+            return `${meses[m - 1]} ${yStr}`;
+          }
+        }
         return "Todo el Histórico";
     }
   };
@@ -399,23 +438,18 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
 
           {/* Menú de Filtros en Rejilla 2 Columnas Móvil y Flex en Desktop */}
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-            {/* Filtro por Período */}
-            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-2.5 py-1 min-h-[42px] col-span-1 sm:col-auto">
-              <CalendarDays className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-              <select
-                value={periodoFiltro}
-                onChange={(e) => setPeriodoFiltro(e.target.value)}
-                className="w-full bg-transparent dark:bg-zinc-950 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none cursor-pointer py-1 [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark]"
-              >
-                <option value="este_mes">Este Mes</option>
-                <option value="mes_anterior">Mes Anterior</option>
-                <option value="ultimos_30">Últimos 30 días</option>
-                <option value="ultimos_90">Últimos 90 días</option>
-                <option value="este_ano">Este Año</option>
-                <option value="todos">Todo el Histórico</option>
-                <option value="personalizado">Personalizado...</option>
-              </select>
-            </div>
+            {/* Filtro por Período Contable Mejorado */}
+            <PeriodoFilterDropdown
+              value={periodoFiltro}
+              onChange={(val) => setPeriodoFiltro(val)}
+              fechaDesde={fechaDesde}
+              fechaHasta={fechaHasta}
+              onChangeFechas={(desde, hasta) => {
+                setFechaDesde(desde);
+                setFechaHasta(hasta);
+              }}
+              fechasTransacciones={transacciones.map((t) => t.fecha_transaccion)}
+            />
 
             {/* Moneda */}
             <select

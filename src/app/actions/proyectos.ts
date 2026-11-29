@@ -226,36 +226,11 @@ export async function updateEstadoProyecto(id: string, estado: EstadoProyecto) {
       .where(eq(proyectos.id, id))
       .returning();
 
-    // 1. Si pasa a Finalizado y no se había descontado el stock previamente:
-    if (estado === "Finalizado" && !proyectoData.stock_descontado) {
-      const items = await db.query.itemsProyecto.findMany({
-        where: eq(itemsProyecto.proyecto_id, id),
-        with: { inventario: true },
-      });
-
-      for (const item of items) {
-        if (!item.inventario || item.inventario.tipo === "Servicio") continue;
-
-        const cantidadDescontar =
-          item.cantidad_real !== null
-            ? Number(item.cantidad_real)
-            : Number(item.cantidad_estimada);
-
-        const nuevoStock = (item.inventario.stock_actual || 0) - (cantidadDescontar || 0);
-
-        await db
-          .update(inventario)
-          .set({ stock_actual: nuevoStock })
-          .where(eq(inventario.id, item.inventario_id));
-      }
-
-      await db
-        .update(proyectos)
-        .set({ stock_descontado: true })
-        .where(eq(proyectos.id, id));
-    }
-    // 2. Si se reabre un proyecto ya finalizado (pasa de Finalizado a otro estado), revertir el descuento:
-    else if (estado !== "Finalizado" && proyectoData.stock_descontado) {
+    // IMPORTANTE: Cambiar el estado a "Finalizado" solo indica que concluyó el trabajo técnico.
+    // La liquidación de obra (descuento de stock y registro de cobro en Finanzas) se ejecuta
+    // exclusivamente al presionar el botón "Cierre de Obra / Liquidar".
+    // Si se reabre un proyecto que ya estaba liquidado (pasa de Finalizado a otro estado), se revierte el descuento de stock:
+    if (estado !== "Finalizado" && proyectoData.stock_descontado) {
       const items = await db.query.itemsProyecto.findMany({
         where: eq(itemsProyecto.proyecto_id, id),
         with: { inventario: true },
@@ -290,7 +265,7 @@ export async function updateEstadoProyecto(id: string, estado: EstadoProyecto) {
     await registrarAuditoria({
       modulo: "Proyectos",
       accion: "Cambio de Estado",
-      detalle: `Cambió estado de proyecto ID ${id} de '${proyectoData.estado}' a '${estado}'${estado === "Finalizado" ? " (Stock físico descontado automáticamente)" : ""}`,
+      detalle: `Cambió estado de proyecto ID ${id} de '${proyectoData.estado}' a '${estado}'`,
     });
 
     return {
@@ -682,10 +657,10 @@ export async function deleteProyecto(id: string) {
     }
 
     // Validación crítica de regla de negocio:
-    // Si el proyecto ya fue liquidado (Cierre de Obra con descuento de stock o estado Finalizado), no permitir eliminarlo
-    if (proyecto.stock_descontado || proyecto.estado === "Finalizado") {
+    // Si el proyecto ya fue liquidado (Cierre de Obra con descuento de stock), no permitir eliminarlo
+    if (proyecto.stock_descontado) {
       throw new Error(
-        "No es posible eliminar este proyecto porque ya fue finalizado y liquidado (Cierre de Obra ejecutado y stock descontado del inventario)."
+        "No es posible eliminar este proyecto porque ya fue liquidado (Cierre de Obra ejecutado y stock descontado del inventario)."
       );
     }
 
