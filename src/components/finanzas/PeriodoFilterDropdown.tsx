@@ -249,17 +249,17 @@ export function PeriodoFilterDropdown({
       case "ultimos_7":
         return "Últimos 7 días";
       case "este_mes":
-        return `Este Mes (${mesActualNombre} ${nowParts.year})`;
+        return `Este Mes (${mesActualNombre})`;
       case "mes_anterior":
-        return `Mes Anterior (${mesAnteriorNombre})`;
+        return `Mes Ant. (${mesAnteriorNombre})`;
       case "ultimos_30":
         return "Últimos 30 días";
       case "ultimos_90":
         return "Últimos 90 días";
       case "este_ano":
-        return `Este Año (${nowParts.year})`;
+        return `Año ${nowParts.year}`;
       case "todos":
-        return "Todo el Histórico";
+        return "Todo Histórico";
       case "personalizado":
         if (fechaDesde && fechaHasta) {
           return `${fechaDesde.split("-").reverse().slice(0, 2).join("/")} al ${fechaHasta.split("-").reverse().slice(0, 2).join("/")}`;
@@ -455,18 +455,18 @@ export function PeriodoFilterDropdown({
         <button
           type="button"
           onClick={() => stepMonth(-1)}
-          className="h-9 w-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-600 dark:text-zinc-400 dark:hover:text-cyan-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer shrink-0"
+          className="h-9 w-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-600 dark:text-zinc-400 dark:hover:text-cyan-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer shrink-0"
           title="Ir al mes anterior"
           aria-label="Ir al mes anterior"
         >
-          <ChevronLeft className="w-4 h-4" />
+          <ChevronLeft className="w-3.5 h-3.5" />
         </button>
 
         <button
           type="button"
           onClick={() => setIsOpen((prev) => !prev)}
           aria-expanded={isOpen}
-          className="flex-1 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-zinc-200 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors cursor-pointer min-w-[155px]"
+          className="flex-1 flex items-center justify-between gap-1.5 px-2 py-1.5 text-xs font-semibold text-slate-800 dark:text-zinc-200 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors cursor-pointer min-w-[122px]"
         >
           <div className="flex items-center gap-1.5 truncate">
             <CalendarDays className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
@@ -482,11 +482,11 @@ export function PeriodoFilterDropdown({
         <button
           type="button"
           onClick={() => stepMonth(1)}
-          className="h-9 w-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-600 dark:text-zinc-400 dark:hover:text-cyan-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer shrink-0"
+          className="h-9 w-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-cyan-600 dark:text-zinc-400 dark:hover:text-cyan-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800/70 transition-colors cursor-pointer shrink-0"
           title="Ir al mes siguiente"
           aria-label="Ir al mes siguiente"
         >
-          <ChevronRight className="w-4 h-4" />
+          <ChevronRight className="w-3.5 h-3.5" />
         </button>
       </div>
 

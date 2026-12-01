@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { TransaccionFormModal } from "./TransaccionFormModal";
 import { DeleteTransaccionButton } from "./DeleteTransaccionButton";
 import {
@@ -19,7 +19,7 @@ import {
   DollarSign,
   Clock,
   Receipt,
-  FileText,
+  FileDown,
 } from "lucide-react";
 import { exportarFlujoCajaPDF } from "@/utils/finanzasPdfExport";
 import { formatFechaHoraArgentina } from "@/utils/date";
@@ -63,6 +63,19 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
   const [categoriaFiltro, setCategoriaFiltro] = useState<string>("todas");
   const [estadoFiltro, setEstadoFiltro] = useState<string>("todos");
   const [monedaFiltro, setMonedaFiltro] = useState<string>("todas");
+  const [showPdfTooltip, setShowPdfTooltip] = useState(false);
+
+  // Permitir cerrar el tooltip con la tecla Escape (WCAG 1.4.13)
+  useEffect(() => {
+    if (!showPdfTooltip) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setShowPdfTooltip(false);
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [showPdfTooltip]);
 
   const availableCategorias = useMemo(() => {
     const set = new Set<string>();
@@ -335,31 +348,31 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
 
       {/* 2. Barra de Búsqueda, Períodos y Filtros */}
       <div className="relative z-20 p-3 sm:p-3.5 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 backdrop-blur-md shadow-sm space-y-3 transition-colors">
-        <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
+        <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5">
           {/* Input de Búsqueda (16px base en mobile para evitar auto-zoom iOS) */}
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-zinc-400 pointer-events-none" />
+          <div className="relative flex-1 min-w-[150px]">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-zinc-400 pointer-events-none" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar por concepto, cliente, categoría o monto..."
-              className="w-full min-h-[44px] bg-slate-50 dark:bg-zinc-950/70 border border-slate-200 dark:border-zinc-800 rounded-xl pl-10 pr-9 py-2 text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-all"
+              placeholder="Buscar concepto, cliente, monto..."
+              className="w-full min-h-[42px] bg-slate-50 dark:bg-zinc-950/70 border border-slate-200 dark:border-zinc-800 rounded-xl pl-9 pr-8 py-2 text-base sm:text-xs text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-all"
             />
             {searchTerm && (
               <button
                 type="button"
                 onClick={() => setSearchTerm("")}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:text-zinc-500 dark:hover:text-zinc-300 p-1.5 rounded transition-colors"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:text-zinc-500 dark:hover:text-zinc-300 p-1 rounded transition-colors"
                 title="Limpiar búsqueda"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
           {/* Menú de Filtros en Rejilla 2 Columnas Móvil y Flex en Desktop */}
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap xl:flex-nowrap items-center gap-1.5 sm:gap-2">
             {/* Filtro por Período Contable Mejorado */}
             <PeriodoFilterDropdown
               value={periodoFiltro}
@@ -377,7 +390,7 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
             <select
               value={monedaFiltro}
               onChange={(e) => setMonedaFiltro(e.target.value)}
-              className="w-full sm:w-auto min-h-[42px] bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none focus:border-cyan-500 transition-colors cursor-pointer [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark]"
+              className="w-full sm:w-auto min-h-[42px] bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-2.5 py-2 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none focus:border-cyan-500 transition-colors cursor-pointer [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark]"
             >
               <option value="todas">Monedas (Todas)</option>
               <option value="ARS">Solo ARS ($)</option>
@@ -388,7 +401,7 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
             <select
               value={tipoFiltro}
               onChange={(e) => setTipoFiltro(e.target.value)}
-              className="w-full sm:w-auto min-h-[42px] bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none focus:border-cyan-500 transition-colors cursor-pointer [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark]"
+              className="w-full sm:w-auto min-h-[42px] bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-2.5 py-2 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none focus:border-cyan-500 transition-colors cursor-pointer [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark]"
             >
               <option value="todos">Tipos (Todos)</option>
               <option value="Ingreso">Ingresos (+)</option>
@@ -399,7 +412,7 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
             <select
               value={categoriaFiltro}
               onChange={(e) => setCategoriaFiltro(e.target.value)}
-              className="w-full sm:w-auto min-h-[42px] bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none focus:border-cyan-500 transition-colors cursor-pointer [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark]"
+              className="w-full sm:w-auto sm:max-w-[155px] min-h-[42px] bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-2.5 py-2 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none focus:border-cyan-500 transition-colors cursor-pointer [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark]"
             >
               <option value="todas">Categorías (Todas)</option>
               {availableCategorias.map((catName) => (
@@ -413,7 +426,7 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
             <select
               value={estadoFiltro}
               onChange={(e) => setEstadoFiltro(e.target.value)}
-              className={`w-full sm:w-auto min-h-[42px] bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none focus:border-cyan-500 transition-colors cursor-pointer [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark] ${hasActiveFilters ? "col-span-2 sm:col-auto" : "col-span-1 sm:col-auto"}`}
+              className={`w-full sm:w-auto min-h-[42px] bg-slate-50 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 rounded-xl px-2.5 py-2 text-base sm:text-xs text-slate-700 dark:text-zinc-300 focus:outline-none focus:border-cyan-500 transition-colors cursor-pointer [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-zinc-900 dark:[&>option]:text-zinc-100 [color-scheme:light] dark:[color-scheme:dark] ${hasActiveFilters ? "col-span-2 sm:col-auto" : "col-span-1 sm:col-auto"}`}
             >
               <option value="todos">Estados (Todos)</option>
               <option value="Pagado">Pagado</option>
@@ -425,24 +438,47 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
               <button
                 type="button"
                 onClick={resetFilters}
-                className="col-span-1 sm:col-auto min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-500 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 rounded-xl transition-all active:scale-95"
+                className="col-span-1 sm:col-auto min-h-[42px] flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-semibold text-rose-500 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 rounded-xl transition-all active:scale-95 cursor-pointer"
                 title="Limpiar todos los filtros"
+                aria-label="Restablecer filtros"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Restablecer</span>
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span className="xl:hidden 2xl:inline">Restablecer</span>
               </button>
             )}
 
-            {/* Botón Exportar PDF Oficial */}
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              className={`min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 rounded-xl transition-all shadow-sm shadow-cyan-950/20 active:scale-95 border border-cyan-400/20 ${hasActiveFilters ? "col-span-1 sm:col-auto" : "col-span-1 sm:col-auto"}`}
-              title="Generar y descargar Informe Oficial en PDF (Diseño Corporativo)"
+            {/* Botón Compacto Exportar PDF Oficial (Solo icono + Tooltip interactivo) */}
+            <div
+              className={`relative ${hasActiveFilters ? "col-span-1" : "col-span-2"} sm:col-auto shrink-0`}
+              onMouseEnter={() => setShowPdfTooltip(true)}
+              onMouseLeave={() => setShowPdfTooltip(false)}
             >
-              <FileText className="w-4 h-4" />
-              <span>Exportar PDF</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleExportPdf}
+                onFocus={() => setShowPdfTooltip(true)}
+                onBlur={() => setShowPdfTooltip(false)}
+                aria-label="Exportar informe en PDF"
+                aria-describedby={showPdfTooltip ? "export-pdf-tooltip" : undefined}
+                className="w-full sm:w-[42px] h-[42px] flex items-center justify-center text-white bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 rounded-xl transition-all shadow-sm shadow-cyan-950/20 active:scale-95 border border-cyan-400/20 cursor-pointer"
+              >
+                <FileDown className="w-4 h-4 shrink-0" />
+              </button>
+
+              {showPdfTooltip && (
+                <div
+                  id="export-pdf-tooltip"
+                  role="tooltip"
+                  className="hidden sm:block absolute bottom-full right-0 mb-2 z-50 w-max max-w-[230px] px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-950 text-white text-[11px] font-medium border border-cyan-500/30 shadow-xl pointer-events-auto animate-in fade-in zoom-in-95 duration-150"
+                >
+                  <span>Exportar informe oficial en PDF</span>
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-full right-4 w-2 h-2 bg-slate-900 dark:bg-zinc-950 border-r border-b border-cyan-500/30 rotate-45 -mt-1"
+                  />
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

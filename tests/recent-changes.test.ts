@@ -255,3 +255,14 @@ test("regresión v1.28.0: proyectos/[id]/page.tsx desacopla isFinalizado de isLi
   assert.match(src, /isFinalizado=\{isLiquidado\}/);
   assert.match(src, /Pendiente de Liquidar/);
 });
+
+test("regresión v1.28.2: FinanzasTable usa botón PDF compacto sin texto y tooltip accesible WCAG", () => {
+  const src = fs.readFileSync(
+    path.join(ROOT, "src/components/finanzas/FinanzasTable.tsx"),
+    "utf8"
+  );
+  assert.match(src, /role="tooltip"/);
+  assert.match(src, /aria-describedby=/);
+  assert.match(src, /aria-label="Exportar informe en PDF"/);
+  assert.match(src, /sm:w-\[42px\] h-\[42px\]/);
+});
