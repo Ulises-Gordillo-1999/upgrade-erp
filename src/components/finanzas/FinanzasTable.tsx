@@ -18,12 +18,15 @@ import {
   TrendingDown,
   DollarSign,
   Clock,
-  CalendarDays,
   Receipt,
   FileText,
 } from "lucide-react";
 import { exportarFlujoCajaPDF } from "@/utils/finanzasPdfExport";
-import { formatFechaHoraArgentina, getPeriodoMesArgentina, getArgentinaParts } from "@/utils/date";
+import { formatFechaHoraArgentina } from "@/utils/date";
+import {
+  matchesPeriodoFiltro,
+  getPeriodoLabel as buildPeriodoLabel,
+} from "@/utils/finanzasPeriodo";
 
 import { CategoriaFinanzas } from "@/types/database";
 import { ComprobanteViewerModal } from "./ComprobanteViewerModal";
@@ -139,66 +142,16 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
         return false;
       }
 
-      // 6. Filtro Fecha / Período
-      if (t.fecha_transaccion && periodoFiltro !== "todos") {
-        const fechaTx = new Date(t.fecha_transaccion);
-        const now = new Date();
-        const pad = (n: number) => String(n).padStart(2, "0");
-
-        if (periodoFiltro === "hoy") {
-          const partsNow = getArgentinaParts(now);
-          const partsTx = getArgentinaParts(fechaTx);
-          if (
-            partsTx.year !== partsNow.year ||
-            partsTx.month !== partsNow.month ||
-            partsTx.day !== partsNow.day
-          ) {
-            return false;
-          }
-        } else if (periodoFiltro === "ultimos_7") {
-          const limit = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-          if (fechaTx < limit) return false;
-        } else if (periodoFiltro === "este_mes") {
-          const { startOfMonth, endOfMonth } = getPeriodoMesArgentina(now);
-          if (fechaTx < startOfMonth || fechaTx > endOfMonth) return false;
-        } else if (periodoFiltro === "mes_anterior") {
-          const parts = getArgentinaParts(now);
-          const prevMonth = parts.month === 1 ? 12 : parts.month - 1;
-          const prevYear = parts.month === 1 ? parts.year - 1 : parts.year;
-          const start = new Date(`${prevYear}-${pad(prevMonth)}-01T00:00:00.000-03:00`);
-          const lastDay = new Date(prevYear, prevMonth, 0).getDate();
-          const end = new Date(`${prevYear}-${pad(prevMonth)}-${pad(lastDay)}T23:59:59.999-03:00`);
-          if (fechaTx < start || fechaTx > end) return false;
-        } else if (periodoFiltro.startsWith("mes:")) {
-          const [yStr, mStr] = periodoFiltro.replace("mes:", "").split("-");
-          const y = parseInt(yStr, 10);
-          const m = parseInt(mStr, 10);
-          if (!isNaN(y) && !isNaN(m)) {
-            const start = new Date(`${y}-${pad(m)}-01T00:00:00.000-03:00`);
-            const lastDay = new Date(y, m, 0).getDate();
-            const end = new Date(`${y}-${pad(m)}-${pad(lastDay)}T23:59:59.999-03:00`);
-            if (fechaTx < start || fechaTx > end) return false;
-          }
-        } else if (periodoFiltro === "ultimos_30") {
-          const limit = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-          if (fechaTx < limit) return false;
-        } else if (periodoFiltro === "ultimos_90") {
-          const limit = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-          if (fechaTx < limit) return false;
-        } else if (periodoFiltro === "este_ano") {
-          const start = new Date(now.getFullYear(), 0, 1, 0, 0, 0);
-          const end = new Date(now.getFullYear(), 11, 31, 23, 59, 59);
-          if (fechaTx < start || fechaTx > end) return false;
-        } else if (periodoFiltro === "personalizado") {
-          if (fechaDesde) {
-            const start = new Date(`${fechaDesde}T00:00:00`);
-            if (fechaTx < start) return false;
-          }
-          if (fechaHasta) {
-            const end = new Date(`${fechaHasta}T23:59:59`);
-            if (fechaTx > end) return false;
-          }
-        }
+      // 6. Filtro Fecha / Período (zona horaria Argentina UTC-3)
+      if (
+        !matchesPeriodoFiltro(
+          t.fecha_transaccion,
+          periodoFiltro,
+          fechaDesde,
+          fechaHasta
+        )
+      ) {
+        return false;
       }
 
       return true;
@@ -270,39 +223,8 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
     }).format(val);
   };
 
-  const getPeriodoLabel = () => {
-    switch (periodoFiltro) {
-      case "hoy":
-        return "Hoy";
-      case "ultimos_7":
-        return "Últimos 7 días";
-      case "este_mes":
-        return "Este Mes";
-      case "mes_anterior":
-        return "Mes Anterior";
-      case "ultimos_30":
-        return "Últimos 30 días";
-      case "ultimos_90":
-        return "Últimos 90 días";
-      case "este_ano":
-        return "Este Año";
-      case "personalizado":
-        return `Rango Personalizado: ${fechaDesde || "Inicio"} al ${fechaHasta || "Fin"}`;
-      default:
-        if (periodoFiltro.startsWith("mes:")) {
-          const [yStr, mStr] = periodoFiltro.replace("mes:", "").split("-");
-          const meses = [
-            "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-            "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
-          ];
-          const m = parseInt(mStr, 10);
-          if (!isNaN(m) && m >= 1 && m <= 12) {
-            return `${meses[m - 1]} ${yStr}`;
-          }
-        }
-        return "Todo el Histórico";
-    }
-  };
+  const getPeriodoLabel = () =>
+    buildPeriodoLabel(periodoFiltro, fechaDesde, fechaHasta);
 
   const handleExportPdf = () => {
     exportarFlujoCajaPDF({
@@ -412,10 +334,10 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
       </div>
 
       {/* 2. Barra de Búsqueda, Períodos y Filtros */}
-      <div className="p-3 sm:p-3.5 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 backdrop-blur-md shadow-sm space-y-3 transition-colors">
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+      <div className="relative z-20 p-3 sm:p-3.5 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 backdrop-blur-md shadow-sm space-y-3 transition-colors">
+        <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
           {/* Input de Búsqueda (16px base en mobile para evitar auto-zoom iOS) */}
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-[200px]">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-zinc-400 pointer-events-none" />
             <input
               type="text"

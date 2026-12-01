@@ -1,6 +1,6 @@
 {
   "name": "upgrade-erp",
-  "version": "1.28.0",
+  "version": "1.28.1",
   "description": "ERP/CRM integral para gestión de servicios IT, redes, control de inventario, bóveda criptográfica y cotizaciones de UPGRADE",
   "private": true,
   "scripts": {
@@ -8,6 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "npx tsx --test tests/*.test.ts",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
     "version:check": "node .agents/skills/semver-version-control/scripts/bump-version.js check",
