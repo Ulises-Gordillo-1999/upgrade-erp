@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo } from "react";
 import { createPortal } from "react-dom";
 import {
   X,
@@ -8,24 +8,40 @@ import {
   Loader2,
   Wrench,
   AlertTriangle,
-  Boxes,
-  ArrowRight,
   TrendingDown,
   TrendingUp,
   Receipt,
-  Sparkles,
+  Wallet,
+  RotateCcw,
 } from "lucide-react";
 import { cerrarProyectoConLiquidacion } from "@/app/actions/proyectos";
-import { ItemProyecto, MetodoPago, Moneda, EstadoPago } from "@/types/database";
+import {
+  ItemProyecto,
+  MetodoPago,
+  Moneda,
+  EstadoPago,
+} from "@/types/database";
+import {
+  calcularCuentaCorrienteProyecto,
+  roundCurrency,
+  TransaccionProyectoResumen,
+} from "@/utils/proyectoCuentaCorriente";
 import { useRouter } from "next/navigation";
+
+interface InventarioItemResumen {
+  nombre?: string | null;
+  sku?: string | null;
+  tipo?: string | null;
+}
 
 interface Props {
   proyectoId: string;
   clienteNombre: string;
-  items: (ItemProyecto & { inventario?: any })[];
+  items: (ItemProyecto & { inventario?: InventarioItemResumen | null })[];
   isFinalizado: boolean;
   totalEstimado: number;
   totalFinal: number;
+  transaccionesProyecto?: TransaccionProyectoResumen[];
 }
 
 export function CerrarObraModal({
@@ -34,16 +50,11 @@ export function CerrarObraModal({
   items,
   isFinalizado,
   totalEstimado,
-  totalFinal,
+  transaccionesProyecto = [],
 }: Props) {
   const router = useRouter();
-  const [mounted, setMounted] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   // Estado para los valores editables de cantidad real de cada ítem
   const [cantidades, setCantidades] = useState<Record<string, number>>(() => {
@@ -57,14 +68,15 @@ export function CerrarObraModal({
     return initial;
   });
 
-  // Opciones de finanzas
-  const [registrarFinanzas, setRegistrarFinanzas] = useState(true);
+  // Opciones de finanzas (null = sincronizado automáticamente con el saldo restante)
+  const [registrarFinanzasManual, setRegistrarFinanzasManual] = useState<boolean | null>(null);
+  const [montoManual, setMontoManual] = useState<string | null>(null);
   const [metodoPago, setMetodoPago] = useState<MetodoPago>("Transferencia");
   const [moneda, setMoneda] = useState<Moneda>("ARS");
   const [estadoPago, setEstadoPago] = useState<EstadoPago>("Pagado");
 
   const openModal = () => {
-    // Sincronizar cantidades al abrir
+    // Sincronizar cantidades y resetear overrides manuales al abrir
     const updated: Record<string, number> = {};
     items.forEach((item) => {
       updated[item.id] =
@@ -73,6 +85,8 @@ export function CerrarObraModal({
           : item.cantidad_estimada || 0;
     });
     setCantidades(updated);
+    setMontoManual(null);
+    setRegistrarFinanzasManual(null);
     setIsOpen(true);
   };
 
@@ -102,11 +116,41 @@ export function CerrarObraModal({
     });
 
     return {
-      totalLiquidado: sumReal,
-      deltaTotal: sumReal - totalEstimado,
+      totalLiquidado: roundCurrency(sumReal),
+      deltaTotal: roundCurrency(sumReal - totalEstimado),
       hayConsumibles: tieneConsumibles,
     };
   }, [items, cantidades, totalEstimado]);
+
+  // Cuenta corriente del proyecto frente al cliente (descontando señas/anticipos previos)
+  const cuenta = useMemo(
+    () => calcularCuentaCorrienteProyecto(transaccionesProyecto, totalLiquidado),
+    [transaccionesProyecto, totalLiquidado]
+  );
+
+  // Si ya está cubierto al 100% por señas previas, se desactiva por defecto salvo que el usuario lo active
+  const registrarFinanzas =
+    registrarFinanzasManual !== null
+      ? registrarFinanzasManual
+      : cuenta.saldoSugeridoCierreARS > 0 ||
+        (cuenta.ingresosPreviosARS === 0 && totalLiquidado > 0);
+
+  const montoEfectivo = useMemo(() => {
+    if (montoManual === null) return cuenta.saldoSugeridoCierreARS;
+    const parsed = parseFloat(montoManual);
+    return isNaN(parsed) || parsed < 0 ? 0 : roundCurrency(parsed);
+  }, [montoManual, cuenta.saldoSugeridoCierreARS]);
+
+  const inputMontoValue =
+    montoManual !== null ? montoManual : cuenta.saldoSugeridoCierreARS.toString();
+
+  const tieneMontoPersonalizado =
+    montoManual !== null &&
+    Math.abs(montoEfectivo - cuenta.saldoSugeridoCierreARS) >= 0.01;
+
+  const diferenciaContraSaldo = roundCurrency(
+    montoEfectivo - cuenta.saldoSugeridoCierreARS
+  );
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -122,6 +166,7 @@ export function CerrarObraModal({
         proyecto_id: proyectoId,
         items_ajustados: itemsAjustados,
         registrar_transaccion: registrarFinanzas,
+        transaccion_monto: montoEfectivo,
         transaccion_metodo_pago: metodoPago,
         transaccion_moneda: moneda,
         transaccion_estado: estadoPago,
@@ -163,7 +208,7 @@ export function CerrarObraModal({
         </button>
       )}
 
-      {isOpen && mounted && createPortal(
+      {isOpen && typeof document !== "undefined" && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 dark:bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
           <div className="relative w-full max-w-3xl rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 p-5 sm:p-7 shadow-2xl backdrop-blur-xl space-y-6 animate-in zoom-in-95 duration-200 max-h-[90dvh] overflow-y-auto">
             {/* Header del Modal */}
@@ -501,64 +546,202 @@ export function CerrarObraModal({
                 </div>
               </div>
 
-              {/* Integración con Finanzas y Cobranza */}
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-950/50 space-y-3">
+              {/* Integración con Finanzas y Cuenta Corriente del Proyecto */}
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-950/50 space-y-3.5">
+                {/* Desglose de señas / anticipos previos si existen */}
+                {(cuenta.ingresosPreviosARS > 0 || cuenta.liquidacionCierreARS > 0) && (
+                  <div className="p-3.5 rounded-xl bg-emerald-500/[0.06] dark:bg-emerald-950/30 border border-emerald-500/20 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-emerald-500/15">
+                      <span className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                        <Wallet className="w-3.5 h-3.5 shrink-0" />
+                        Estado de Cuenta del Proyecto
+                      </span>
+                      <span className="text-[10px] font-medium text-emerald-700/80 dark:text-emerald-400/80">
+                        Señas previas protegidas
+                      </span>
+                    </div>
+
+                    <div className="space-y-1 text-[11px]">
+                      <div className="flex items-center justify-between text-slate-600 dark:text-zinc-400">
+                        <span>Liquidación final de obra:</span>
+                        <span className="font-mono font-semibold text-slate-800 dark:text-zinc-200">
+                          {formatMoneda(totalLiquidado)}
+                        </span>
+                      </div>
+
+                      {cuenta.ingresosPreviosARS > 0 && (
+                        <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400">
+                          <span>
+                            Menos señas / anticipos previos ({cuenta.cantidadPagosPrevios}):
+                          </span>
+                          <span className="font-mono font-bold">
+                            -{formatMoneda(cuenta.ingresosPreviosARS)}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between pt-1.5 border-t border-emerald-500/15 font-bold text-slate-900 dark:text-white text-xs">
+                        <span>Saldo restante a cobrar:</span>
+                        <span className="font-mono text-sm text-cyan-600 dark:text-cyan-400">
+                          {formatMoneda(cuenta.saldoSugeridoCierreARS)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {cuenta.excedentePrevioARS > 0 ? (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium pt-0.5">
+                        Atención: los anticipos registrados superan el total final liquidado por{" "}
+                        <strong className="font-mono">
+                          {formatMoneda(cuenta.excedentePrevioARS)}
+                        </strong>
+                        .
+                      </p>
+                    ) : (
+                      cuenta.saldoSugeridoCierreARS === 0 &&
+                      cuenta.ingresosPreviosARS > 0 && (
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium pt-0.5">
+                          El 100% de la obra ya fue cubierto mediante anticipos previos. Al confirmar solo se descontará stock sin duplicar ingresos.
+                        </p>
+                      )
+                    )}
+
+                    {cuenta.liquidacionCierreARS > 0 && (
+                      <p className="text-[10px] text-slate-500 dark:text-zinc-400 pt-0.5">
+                        Nota: ya existe un asiento de liquidación previo ({formatMoneda(cuenta.liquidacionCierreARS)}); se actualizará automáticamente sin duplicarse.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <label className="flex items-center gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={registrarFinanzas}
-                    onChange={(e) => setRegistrarFinanzas(e.target.checked)}
+                    onChange={(e) => setRegistrarFinanzasManual(e.target.checked)}
                     className="w-4 h-4 rounded border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-emerald-600 focus:ring-emerald-500 focus:ring-offset-white dark:focus:ring-offset-zinc-950"
                   />
                   <span className="text-xs font-semibold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5">
                     <Receipt className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    Registrar automáticamente movimiento de cobro en Finanzas
+                    Registrar movimiento de cobro en Finanzas
                   </span>
                 </label>
 
                 {registrarFinanzas && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 pl-0 sm:pl-6 animate-in fade-in duration-150">
-                    <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-semibold text-slate-500 dark:text-zinc-400">
-                        Método de Pago
-                      </label>
-                      <select
-                        value={metodoPago}
-                        onChange={(e) => setMetodoPago(e.target.value as MetodoPago)}
-                        className="w-full min-h-[44px] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-zinc-200 focus:outline-none focus:border-emerald-500 [color-scheme:light] dark:[color-scheme:dark]"
-                      >
-                        <option value="Transferencia">Transferencia</option>
-                        <option value="Efectivo">Efectivo</option>
-                        <option value="Tarjeta Virtual/Crypto">Crypto / USDT</option>
-                      </select>
+                  <div className="space-y-3 pt-1 pl-0 sm:pl-6 animate-in fade-in duration-150">
+                    {/* Campo de Monto a Cobrar Editable */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="monto-liquidacion-input"
+                          className="text-[10px] uppercase font-semibold text-slate-500 dark:text-zinc-400"
+                        >
+                          Monto a Cobrar / Registrar ({moneda}) *
+                        </label>
+                        {tieneMontoPersonalizado && (
+                          <button
+                            type="button"
+                            onClick={() => setMontoManual(null)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25 text-[10px] font-semibold transition-colors"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            Usar saldo restante ({formatMoneda(cuenta.saldoSugeridoCierreARS)})
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="relative">
+                        <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                          {moneda === "USDT" ? "USDT" : "$"}
+                        </span>
+                        <input
+                          id="monto-liquidacion-input"
+                          type="number"
+                          inputMode="decimal"
+                          step="0.01"
+                          min="0"
+                          value={inputMontoValue}
+                          onChange={(e) => setMontoManual(e.target.value)}
+                          placeholder="0.00"
+                          className={`w-full min-h-[44px] bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 rounded-xl py-2 pr-3 text-base sm:text-sm font-mono font-bold text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all ${
+                            moneda === "USDT" ? "pl-14" : "pl-8"
+                          }`}
+                        />
+                      </div>
+
+                      {moneda === "ARS" && (
+                        <p
+                          className={`text-[11px] font-medium ${
+                            montoEfectivo <= 0
+                              ? "text-amber-600 dark:text-amber-400"
+                              : Math.abs(diferenciaContraSaldo) < 0.01
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : diferenciaContraSaldo < 0
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {montoEfectivo <= 0
+                            ? "Con monto $0 no se generará un nuevo movimiento de ingreso en Finanzas."
+                            : Math.abs(diferenciaContraSaldo) < 0.01
+                            ? cuenta.ingresosPreviosARS > 0
+                              ? `Cancela el 100% del saldo restante (Total acumulado proyecto: ${formatMoneda(
+                                  cuenta.ingresosPreviosARS + montoEfectivo
+                                )}).`
+                              : "Cancela el 100% del total liquidado de la obra."
+                            : diferenciaContraSaldo < 0
+                            ? `Pago parcial: quedará un saldo pendiente por cobrar de ${formatMoneda(
+                                Math.abs(diferenciaContraSaldo)
+                              )}.`
+                            : `Atención: este monto supera el saldo restante del proyecto por +${formatMoneda(
+                                diferenciaContraSaldo
+                              )}.`}
+                        </p>
+                      )}
                     </div>
 
-                    <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-semibold text-slate-500 dark:text-zinc-400">
-                        Moneda
-                      </label>
-                      <select
-                        value={moneda}
-                        onChange={(e) => setMoneda(e.target.value as Moneda)}
-                        className="w-full min-h-[44px] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-zinc-200 focus:outline-none focus:border-emerald-500 [color-scheme:light] dark:[color-scheme:dark]"
-                      >
-                        <option value="ARS">Pesos (ARS)</option>
-                        <option value="USDT">Crypto (USDT)</option>
-                      </select>
-                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] uppercase font-semibold text-slate-500 dark:text-zinc-400">
+                          Método de Pago
+                        </label>
+                        <select
+                          value={metodoPago}
+                          onChange={(e) => setMetodoPago(e.target.value as MetodoPago)}
+                          className="w-full min-h-[44px] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-zinc-200 focus:outline-none focus:border-emerald-500 [color-scheme:light] dark:[color-scheme:dark]"
+                        >
+                          <option value="Transferencia">Transferencia</option>
+                          <option value="Efectivo">Efectivo</option>
+                          <option value="Tarjeta Virtual/Crypto">Crypto / USDT</option>
+                        </select>
+                      </div>
 
-                    <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-semibold text-slate-500 dark:text-zinc-400">
-                        Estado del Cobro
-                      </label>
-                      <select
-                        value={estadoPago}
-                        onChange={(e) => setEstadoPago(e.target.value as EstadoPago)}
-                        className="w-full min-h-[44px] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-zinc-200 focus:outline-none focus:border-emerald-500 [color-scheme:light] dark:[color-scheme:dark]"
-                      >
-                        <option value="Pagado">Cobrado / Pagado</option>
-                        <option value="Pendiente">Pendiente de Cobro</option>
-                      </select>
+                      <div className="space-y-1">
+                        <label className="text-[10px] uppercase font-semibold text-slate-500 dark:text-zinc-400">
+                          Moneda
+                        </label>
+                        <select
+                          value={moneda}
+                          onChange={(e) => setMoneda(e.target.value as Moneda)}
+                          className="w-full min-h-[44px] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-zinc-200 focus:outline-none focus:border-emerald-500 [color-scheme:light] dark:[color-scheme:dark]"
+                        >
+                          <option value="ARS">Pesos (ARS)</option>
+                          <option value="USDT">Crypto (USDT)</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[10px] uppercase font-semibold text-slate-500 dark:text-zinc-400">
+                          Estado del Cobro
+                        </label>
+                        <select
+                          value={estadoPago}
+                          onChange={(e) => setEstadoPago(e.target.value as EstadoPago)}
+                          className="w-full min-h-[44px] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-zinc-200 focus:outline-none focus:border-emerald-500 [color-scheme:light] dark:[color-scheme:dark]"
+                        >
+                          <option value="Pagado">Cobrado / Pagado</option>
+                          <option value="Pendiente">Pendiente de Cobro</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
                 )}

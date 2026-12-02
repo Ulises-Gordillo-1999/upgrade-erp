@@ -105,6 +105,10 @@ export async function createTransaccion(data: {
     });
 
     revalidatePath("/finanzas");
+    revalidatePath("/proyectos");
+    if (data.proyecto_id) {
+      revalidatePath(`/proyectos/${data.proyecto_id}`);
+    }
     revalidatePath("/");
 
     return {
@@ -204,6 +208,10 @@ export async function updateTransaccion(
     });
 
     revalidatePath("/finanzas");
+    revalidatePath("/proyectos");
+    if (updatedRecord?.proyecto_id) {
+      revalidatePath(`/proyectos/${updatedRecord.proyecto_id}`);
+    }
     revalidatePath("/");
 
     return {
@@ -237,6 +245,10 @@ export async function deleteTransaccion(id: string) {
     });
 
     revalidatePath("/finanzas");
+    revalidatePath("/proyectos");
+    if (existing?.proyecto_id) {
+      revalidatePath(`/proyectos/${existing.proyecto_id}`);
+    }
     revalidatePath("/");
     return true;
   } catch (error: any) {

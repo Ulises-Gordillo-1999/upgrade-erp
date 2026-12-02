@@ -12,6 +12,11 @@ import {
   generateBudgetMessage,
   sanitizeWhatsAppPhone,
 } from "../src/utils/whatsapp";
+import {
+  calcularCuentaCorrienteProyecto,
+  esTransaccionLiquidacionCierre,
+  generarDescripcionLiquidacion,
+} from "../src/utils/proyectoCuentaCorriente";
 
 const ROOT = process.cwd();
 
@@ -265,4 +270,177 @@ test("regresión v1.28.2: FinanzasTable usa botón PDF compacto sin texto y tool
   assert.match(src, /aria-describedby=/);
   assert.match(src, /aria-label="Exportar informe en PDF"/);
   assert.match(src, /sm:w-\[42px\] h-\[42px\]/);
+});
+
+// ============================================================================
+// 4. PRUEBAS UNITARIAS Y REGRESIÓN: Cuenta Corriente y Señas de Proyecto (v1.29.0)
+// ============================================================================
+test("cuentaCorriente (CAT Estructuras): descuenta seña del 50% ($300k sobre $600k) evitando duplicar cobros", () => {
+  const cuenta = calcularCuentaCorrienteProyecto(
+    [
+      {
+        id: "tx-sena-1",
+        tipo: "Ingreso",
+        monto: "300000.00",
+        moneda: "ARS",
+        estado: "Pagado",
+        descripcion: "Seña - CAT Estructuras",
+      },
+    ],
+    600000
+  );
+
+  assert.equal(cuenta.ingresosPreviosARS, 300000);
+  assert.equal(cuenta.cantidadPagosPrevios, 1);
+  assert.equal(cuenta.saldoSugeridoCierreARS, 300000);
+  assert.equal(cuenta.saldoPendienteActualARS, 300000);
+  assert.equal(cuenta.excedentePrevioARS, 0);
+});
+
+test("cuentaCorriente: ajusta saldo restante dinámicamente cuando sube el consumo real de cable", () => {
+  // Presupuesto $600k, seña $300k, pero en obra se usó más cable y la liquidación final sube a $650k
+  const cuenta = calcularCuentaCorrienteProyecto(
+    [
+      {
+        id: "tx-sena-1",
+        tipo: "Ingreso",
+        monto: 300000,
+        moneda: "ARS",
+        estado: "Pagado",
+        descripcion: "Anticipo 50%",
+      },
+    ],
+    650000
+  );
+
+  assert.equal(cuenta.saldoSugeridoCierreARS, 350000);
+});
+
+test("cuentaCorriente: Egresos de materiales NUNCA alteran lo que debe abonar el cliente", () => {
+  const cuenta = calcularCuentaCorrienteProyecto(
+    [
+      {
+        id: "tx-sena-1",
+        tipo: "Ingreso",
+        monto: 300000,
+        moneda: "ARS",
+        estado: "Pagado",
+        descripcion: "Seña - CAT Estructuras",
+      },
+      {
+        id: "tx-gasto-1",
+        tipo: "Egreso",
+        monto: 193776.56,
+        moneda: "ARS",
+        estado: "Pagado",
+        descripcion: "Compra kit videoportero Hikvision",
+      },
+    ],
+    600000
+  );
+
+  assert.equal(cuenta.egresosARS, 193776.56);
+  assert.equal(cuenta.saldoSugeridoCierreARS, 300000);
+  assert.equal(cuenta.saldoPendienteActualARS, 300000);
+});
+
+test("cuentaCorriente: idempotencia total al re-liquidar una obra que ya tiene asiento de Cierre de Obra", () => {
+  const txs = [
+    {
+      id: "tx-sena-1",
+      tipo: "Ingreso",
+      monto: 300000,
+      moneda: "ARS",
+      estado: "Pagado",
+      descripcion: "Seña - CAT Estructuras",
+    },
+    {
+      id: "tx-cierre-1",
+      tipo: "Ingreso",
+      monto: 300000,
+      moneda: "ARS",
+      estado: "Pagado",
+      descripcion: "Liquidación Cierre de Obra (Saldo Restante) - Cliente: CAT Estructuras",
+    },
+  ];
+
+  assert.equal(
+    esTransaccionLiquidacionCierre(
+      "Liquidación Cierre de Obra (Saldo Restante) - Cliente: CAT Estructuras"
+    ),
+    true
+  );
+  assert.equal(
+    esTransaccionLiquidacionCierre(
+      "Liquidación Cierre de Obra (Pago Parcial) - Cliente: CAT Estructuras"
+    ),
+    true
+  );
+  assert.equal(esTransaccionLiquidacionCierre("Seña - CAT Estructuras"), false);
+
+  const cuenta = calcularCuentaCorrienteProyecto(txs, 600000);
+  // Al reabrir el modal de cierre, el saldo sugerido del asiento de cierre sigue siendo $300k (no $0)
+  assert.equal(cuenta.ingresosPreviosARS, 300000);
+  assert.equal(cuenta.liquidacionCierreARS, 300000);
+  assert.equal(cuenta.saldoSugeridoCierreARS, 300000);
+  // Pero en la vista general del proyecto, ya está 100% saldado ($300k + $300k = $600k -> pendiente $0)
+  assert.equal(cuenta.totalIngresosRegistradosARS, 600000);
+  assert.equal(cuenta.saldoPendienteActualARS, 0);
+});
+
+test("cuentaCorriente: pago anticipado del 100% y detección de excedente + exclusión al editar transacción", () => {
+  const cubierto100 = calcularCuentaCorrienteProyecto(
+    [{ id: "tx-1", tipo: "Ingreso", monto: 600000, moneda: "ARS", descripcion: "Pago total anticipado" }],
+    600000
+  );
+  assert.equal(cubierto100.saldoSugeridoCierreARS, 0);
+  assert.equal(cubierto100.excedentePrevioARS, 0);
+
+  // Al editar tx-1 en TransaccionFormModal, se excluye a sí misma para no duplicarse
+  const editandoTx1 = calcularCuentaCorrienteProyecto(
+    [{ id: "tx-1", tipo: "Ingreso", monto: 600000, moneda: "ARS", descripcion: "Pago total anticipado" }],
+    600000,
+    "tx-1"
+  );
+  assert.equal(editandoTx1.saldoPendienteActualARS, 600000);
+
+  // Si en obra se consumió menos cable y el total bajó a $550k habiendo cobrado $600k
+  const conExcedente = calcularCuentaCorrienteProyecto(
+    [{ id: "tx-1", tipo: "Ingreso", monto: 600000, moneda: "ARS", descripcion: "Anticipo" }],
+    550000
+  );
+  assert.equal(conExcedente.saldoSugeridoCierreARS, 0);
+  assert.equal(conExcedente.excedentePrevioARS, 50000);
+});
+
+test("generarDescripcionLiquidacion: preserva siempre prefijo idempotente y distingue Saldo Restante vs Pago Parcial", () => {
+  assert.equal(
+    generarDescripcionLiquidacion("CAT Estructuras", 300000, 300000, 300000),
+    "Liquidación Cierre de Obra (Saldo Restante) - Cliente: CAT Estructuras"
+  );
+  assert.equal(
+    generarDescripcionLiquidacion("CAT Estructuras", 150000, 300000, 300000),
+    "Liquidación Cierre de Obra (Pago Parcial) - Cliente: CAT Estructuras"
+  );
+  assert.equal(
+    generarDescripcionLiquidacion("Brahim Saleme", 600000, 600000, 0),
+    "Liquidación Cierre de Obra - Cliente: Brahim Saleme"
+  );
+});
+
+test("regresión v1.29.0: CerrarObraModal permite editar manualmente el monto a cobrar y lo envía a cerrarProyectoConLiquidacion", () => {
+  const modalSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/proyectos/CerrarObraModal.tsx"),
+    "utf8"
+  );
+  assert.match(modalSrc, /id="monto-liquidacion-input"/);
+  assert.match(modalSrc, /transaccion_monto:\s*montoEfectivo/);
+  assert.match(modalSrc, /calcularCuentaCorrienteProyecto/);
+
+  const actionSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/proyectos.ts"),
+    "utf8"
+  );
+  assert.match(actionSrc, /transaccion_monto\?:\s*number/);
+  assert.match(actionSrc, /calcularCuentaCorrienteProyecto\(txsPrevias,\s*totalFinalProyecto\)/);
 });

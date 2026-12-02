@@ -15,6 +15,11 @@ import { revalidatePath } from "next/cache";
 import { getSession } from "@/utils/auth";
 import { registrarAuditoria } from "./auditoria";
 import { sendPushNotificationToRoles } from "./webpush";
+import {
+  calcularCuentaCorrienteProyecto,
+  generarDescripcionLiquidacion,
+  roundCurrency,
+} from "@/utils/proyectoCuentaCorriente";
 
 export async function getProyectos() {
   try {
@@ -24,19 +29,33 @@ export async function getProyectos() {
     const list = await db.query.proyectos.findMany({
       with: {
         cliente: true,
+        transacciones: true,
       },
       orderBy: [desc(proyectos.created_at)],
     });
 
-    return list.map((p) => ({
-      ...p,
-      total_estimado: Number(p.total_estimado || 0),
-      total_final: Number(p.total_final || 0),
-      created_at: p.created_at ? p.created_at.toISOString() : undefined,
-      clientes: p.cliente
-        ? { nombre_razon_social: p.cliente.nombre_razon_social }
-        : null,
-    }));
+    return list.map((p) => {
+      const { transacciones: rawTxs, cliente: rawCliente, ...rest } = p;
+      const transacciones_resumen = (rawTxs || []).map((t) => ({
+        id: t.id,
+        tipo: t.tipo,
+        monto: Number(t.monto || 0),
+        moneda: t.moneda,
+        estado: t.estado,
+        descripcion: t.descripcion || null,
+      }));
+
+      return {
+        ...rest,
+        total_estimado: Number(p.total_estimado || 0),
+        total_final: Number(p.total_final || 0),
+        created_at: p.created_at ? p.created_at.toISOString() : undefined,
+        clientes: rawCliente
+          ? { nombre_razon_social: rawCliente.nombre_razon_social }
+          : null,
+        transacciones_resumen,
+      };
+    });
   } catch (error: any) {
     console.error("Error al obtener proyectos:", error);
     throw new Error(error.message || "Error al obtener proyectos");
@@ -135,7 +154,26 @@ export async function getProyectoById(id: string) {
         : null,
     }));
 
-    return { proyecto, items };
+    const txsData = await db.query.transacciones.findMany({
+      where: eq(transacciones.proyecto_id, id),
+      orderBy: [desc(transacciones.fecha_transaccion)],
+    });
+
+    const transaccionesProyecto = txsData.map((t) => ({
+      id: t.id,
+      tipo: t.tipo,
+      categoria: t.categoria,
+      monto: Number(t.monto || 0),
+      moneda: t.moneda,
+      metodo_pago: t.metodo_pago,
+      estado: t.estado,
+      descripcion: t.descripcion || null,
+      fecha_transaccion: t.fecha_transaccion
+        ? t.fecha_transaccion.toISOString()
+        : undefined,
+    }));
+
+    return { proyecto, items, transaccionesProyecto };
   } catch (error: any) {
     console.error("Error al obtener proyecto:", error);
     throw new Error(error.message || "Error al obtener proyecto");
@@ -398,6 +436,7 @@ export async function cerrarProyectoConLiquidacion(data: {
   proyecto_id: string;
   items_ajustados: Array<{ item_id: string; cantidad_real: number }>;
   registrar_transaccion?: boolean;
+  transaccion_monto?: number;
   transaccion_metodo_pago?: MetodoPago;
   transaccion_moneda?: Moneda;
   transaccion_estado?: EstadoPago;
@@ -460,10 +499,26 @@ export async function cerrarProyectoConLiquidacion(data: {
       .where(eq(proyectos.id, data.proyecto_id))
       .returning();
 
-    // 5. Registrar cobro en finanzas si fue solicitado
-    // IMPORTANTE: Filtrar estrictamente por tipo 'Ingreso' y descripción 'Liquidación Cierre de Obra%'
-    // para NUNCA sobreescribir Egresos (gastos de materiales) ni otros movimientos vinculados al proyecto.
-    if (data.registrar_transaccion && Number(proyectoActualizado.total_final || 0) > 0) {
+    // 5. Registrar cobro de saldo en finanzas si fue solicitado
+    // IMPORTANTE:
+    // a) Se descuentan automáticamente todos los Ingresos previos (señas / anticipos) ya cobrados en el proyecto
+    //    para NUNCA duplicar señas previas, salvo que el usuario especifique un monto manual explícito.
+    // b) Se filtra estrictamente por tipo 'Ingreso' y descripción 'Liquidación Cierre de Obra%'
+    //    para NUNCA sobreescribir Egresos (gastos de materiales) ni señas históricas con comprobante.
+    const totalFinalProyecto = Number(proyectoActualizado.total_final || 0);
+    const txsPrevias = await db.query.transacciones.findMany({
+      where: eq(transacciones.proyecto_id, data.proyecto_id),
+    });
+
+    const cuenta = calcularCuentaCorrienteProyecto(txsPrevias, totalFinalProyecto);
+    const montoARegistrar =
+      data.transaccion_monto !== undefined && !isNaN(Number(data.transaccion_monto))
+        ? roundCurrency(Math.max(0, Number(data.transaccion_monto)))
+        : cuenta.saldoSugeridoCierreARS;
+
+    let montoEfectivamenteRegistrado = 0;
+
+    if (data.registrar_transaccion) {
       const transaccionExistente = await db.query.transacciones.findFirst({
         where: and(
           eq(transacciones.proyecto_id, data.proyecto_id),
@@ -472,27 +527,46 @@ export async function cerrarProyectoConLiquidacion(data: {
         ),
       });
 
-      if (transaccionExistente) {
-        await db
-          .update(transacciones)
-          .set({
-            monto: proyectoActualizado.total_final!,
+      if (montoARegistrar > 0) {
+        const clienteNombre = proyecto.cliente?.nombre_razon_social || "N/A";
+        const descripcionAsiento = generarDescripcionLiquidacion(
+          clienteNombre,
+          montoARegistrar,
+          cuenta.saldoSugeridoCierreARS,
+          cuenta.ingresosPreviosARS
+        );
+
+        if (transaccionExistente) {
+          await db
+            .update(transacciones)
+            .set({
+              monto: montoARegistrar.toFixed(2),
+              moneda: data.transaccion_moneda || "ARS",
+              metodo_pago: data.transaccion_metodo_pago || "Transferencia",
+              estado: data.transaccion_estado || "Pagado",
+              descripcion: descripcionAsiento,
+            })
+            .where(eq(transacciones.id, transaccionExistente.id));
+        } else {
+          await db.insert(transacciones).values({
+            proyecto_id: data.proyecto_id,
+            tipo: "Ingreso",
+            categoria: "Instalaciones & Proyectos",
+            monto: montoARegistrar.toFixed(2),
             moneda: data.transaccion_moneda || "ARS",
             metodo_pago: data.transaccion_metodo_pago || "Transferencia",
             estado: data.transaccion_estado || "Pagado",
-          })
+            descripcion: descripcionAsiento,
+          } as any);
+        }
+
+        montoEfectivamenteRegistrado = montoARegistrar;
+      } else if (transaccionExistente) {
+        // Si el usuario confirma con monto a cobrar $0 (ej. cubierto al 100% por señas previas),
+        // eliminamos cualquier asiento automático residual de liquidación para evitar duplicación.
+        await db
+          .delete(transacciones)
           .where(eq(transacciones.id, transaccionExistente.id));
-      } else {
-        await db.insert(transacciones).values({
-          proyecto_id: data.proyecto_id,
-          tipo: "Ingreso",
-          categoria: "Hardware",
-          monto: proyectoActualizado.total_final!,
-          moneda: data.transaccion_moneda || "ARS",
-          metodo_pago: data.transaccion_metodo_pago || "Transferencia",
-          estado: data.transaccion_estado || "Pagado",
-          descripcion: `Liquidación Cierre de Obra - Cliente: ${proyecto.cliente?.nombre_razon_social || "N/A"}`,
-        } as any);
       }
     }
 
@@ -504,7 +578,7 @@ export async function cerrarProyectoConLiquidacion(data: {
     await registrarAuditoria({
       modulo: "Proyectos",
       accion: "Cierre de Obra con Liquidación",
-      detalle: `Finalizó y liquidó obra para '${proyecto.cliente?.nombre_razon_social || "Cliente"}' (ID: ${data.proyecto_id}). Total final: $${proyectoActualizado.total_final} ARS. Stock de insumos y consumibles descontado.${data.registrar_transaccion ? " Cobro registrado en Finanzas." : ""}`,
+      detalle: `Finalizó y liquidó obra para '${proyecto.cliente?.nombre_razon_social || "Cliente"}' (ID: ${data.proyecto_id}). Total final: $${proyectoActualizado.total_final} ARS.${cuenta.ingresosPreviosARS > 0 ? ` Anticipos previos: $${cuenta.ingresosPreviosARS.toFixed(2)} ARS.` : ""}${montoEfectivamenteRegistrado > 0 ? ` Cobro registrado en Finanzas: $${montoEfectivamenteRegistrado.toFixed(2)} ARS.` : " Sin cobro adicional registrado en Finanzas."}`,
     });
 
     // Despacho no bloqueante de notificación Web Push
@@ -517,7 +591,8 @@ export async function cerrarProyectoConLiquidacion(data: {
 
     return {
       success: true,
-      total_final: Number(proyectoActualizado.total_final),
+      total_final: totalFinalProyecto,
+      monto_cobrado: montoEfectivamenteRegistrado,
     };
   } catch (error: any) {
     console.error("Error al liquidar obra:", error);

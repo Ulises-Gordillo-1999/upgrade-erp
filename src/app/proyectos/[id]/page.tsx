@@ -29,6 +29,7 @@ import Link from "next/link";
 import { EstadoProyecto } from "@/types/database";
 import { revalidatePath } from "next/cache";
 import { getSession } from "@/utils/auth";
+import { calcularCuentaCorrienteProyecto } from "@/utils/proyectoCuentaCorriente";
 
 export const dynamic = "force-dynamic";
 
@@ -38,7 +39,7 @@ export default async function ProyectoDetallePage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [{ proyecto, items }, inventario, credenciales, clientes, session, tiposCredencial] =
+  const [{ proyecto, items, transaccionesProyecto }, inventario, credenciales, clientes, session, tiposCredencial] =
     await Promise.all([
       getProyectoById(id),
       getInventario(),
@@ -71,6 +72,20 @@ export default async function ProyectoDetallePage({
     proyecto.estado === "Borrador_Bot";
   const hayConsumibles = items.some((i) => i.inventario?.tipo === "Consumible");
 
+  const totalReferenciaCuenta =
+    proyecto.total_final && proyecto.total_final > 0
+      ? proyecto.total_final
+      : proyecto.total_estimado || 0;
+  const cuentaProyecto = calcularCuentaCorrienteProyecto(
+    transaccionesProyecto,
+    totalReferenciaCuenta
+  );
+  const formatARS = (val: number) =>
+    new Intl.NumberFormat("es-AR", {
+      style: "currency",
+      currency: "ARS",
+    }).format(val);
+
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-24 sm:pb-12">
       {/* Barra superior de navegación y acciones */}
@@ -99,6 +114,7 @@ export default async function ProyectoDetallePage({
               isFinalizado={isLiquidado}
               totalEstimado={proyecto.total_estimado || 0}
               totalFinal={proyecto.total_final || 0}
+              transaccionesProyecto={transaccionesProyecto}
             />
           </div>
           {isSuperAdmin && (
@@ -374,21 +390,46 @@ export default async function ProyectoDetallePage({
                 <div className="flex justify-between items-center text-xs text-slate-500 dark:text-zinc-400">
                   <span className="font-medium">Costo Estimado (Presupuesto):</span>
                   <span className="font-mono font-semibold text-slate-700 dark:text-zinc-300">
-                    {new Intl.NumberFormat("es-AR", {
-                      style: "currency",
-                      currency: "ARS",
-                    }).format(proyecto.total_estimado || 0)}
+                    {formatARS(proyecto.total_estimado || 0)}
                   </span>
                 </div>
                 <div className="flex justify-between items-center text-sm font-bold pt-2 border-t border-slate-100 dark:border-zinc-800">
                   <span className="text-slate-900 dark:text-white">Total Final Liquidado:</span>
                   <span className="font-mono text-cyan-600 dark:text-cyan-400 text-base font-extrabold">
-                    {new Intl.NumberFormat("es-AR", {
-                      style: "currency",
-                      currency: "ARS",
-                    }).format(proyecto.total_final || 0)}
+                    {formatARS(proyecto.total_final || 0)}
                   </span>
                 </div>
+                {cuentaProyecto.totalIngresosRegistradosARS > 0 && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-zinc-800 space-y-1.5">
+                    <div className="flex justify-between items-center text-xs text-emerald-700 dark:text-emerald-400">
+                      <span className="font-medium">
+                        Señas / Cobros Registrados:
+                        {cuentaProyecto.totalPendienteCobroARS > 0 && (
+                          <span className="ml-1 text-[10px] text-amber-600 dark:text-amber-400">
+                            (incl. pend.)
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono font-bold">
+                        {formatARS(cuentaProyecto.totalIngresosRegistradosARS)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-xs font-bold">
+                      <span className="text-slate-700 dark:text-zinc-300">
+                        Saldo Pendiente por Cobrar:
+                      </span>
+                      <span
+                        className={`font-mono ${
+                          cuentaProyecto.saldoPendienteActualARS > 0
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-emerald-600 dark:text-emerald-400"
+                        }`}
+                      >
+                        {formatARS(cuentaProyecto.saldoPendienteActualARS)}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -550,10 +591,7 @@ export default async function ProyectoDetallePage({
                       Costo Estimado (Presupuesto)
                     </td>
                     <td className="px-5 py-3 text-right text-slate-700 dark:text-zinc-300 font-semibold">
-                      {new Intl.NumberFormat("es-AR", {
-                        style: "currency",
-                        currency: "ARS",
-                      }).format(proyecto.total_estimado || 0)}
+                      {formatARS(proyecto.total_estimado || 0)}
                     </td>
                     <td></td>
                   </tr>
@@ -565,13 +603,49 @@ export default async function ProyectoDetallePage({
                       Total Final Liquidado
                     </td>
                     <td className="px-5 py-3.5 text-right font-extrabold text-cyan-600 dark:text-cyan-400 text-base">
-                      {new Intl.NumberFormat("es-AR", {
-                        style: "currency",
-                        currency: "ARS",
-                      }).format(proyecto.total_final || 0)}
+                      {formatARS(proyecto.total_final || 0)}
                     </td>
                     <td></td>
                   </tr>
+                  {cuentaProyecto.totalIngresosRegistradosARS > 0 && (
+                    <>
+                      <tr className="border-t border-slate-200/70 dark:border-zinc-800/70">
+                        <td
+                          colSpan={5}
+                          className="px-5 py-2.5 text-right font-semibold text-emerald-700 dark:text-emerald-400 uppercase text-[11px] tracking-wider"
+                        >
+                          Señas / Cobros Registrados
+                          {cuentaProyecto.totalPendienteCobroARS > 0 && (
+                            <span className="ml-1.5 normal-case text-[10px] font-normal text-amber-600 dark:text-amber-400">
+                              (incluye {formatARS(cuentaProyecto.totalPendienteCobroARS)} pendiente)
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-5 py-2.5 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                          {formatARS(cuentaProyecto.totalIngresosRegistradosARS)}
+                        </td>
+                        <td></td>
+                      </tr>
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="px-5 py-3 text-right font-bold text-slate-800 dark:text-zinc-200 uppercase text-[11px] tracking-wider"
+                        >
+                          Saldo Pendiente por Cobrar
+                        </td>
+                        <td
+                          className={`px-5 py-3 text-right font-mono font-extrabold text-sm ${
+                            cuentaProyecto.saldoPendienteActualARS > 0
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-emerald-600 dark:text-emerald-400"
+                          }`}
+                        >
+                          {formatARS(cuentaProyecto.saldoPendienteActualARS)}
+                        </td>
+                        <td></td>
+                      </tr>
+                    </>
+                  )}
                 </tfoot>
               )}
             </table>
@@ -658,6 +732,7 @@ export default async function ProyectoDetallePage({
             isFinalizado={isLiquidado}
             totalEstimado={proyecto.total_estimado || 0}
             totalFinal={proyecto.total_final || 0}
+            transaccionesProyecto={transaccionesProyecto}
           />
         </div>
         <div className="flex items-center gap-1.5 shrink-0">

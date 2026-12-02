@@ -42,6 +42,7 @@ import {
 import { useRouter } from "next/navigation";
 import { GestionarCategoriasFinanzasModal } from "./GestionarCategoriasFinanzasModal";
 import { ProyectoCombobox } from "@/components/proyectos/ProyectoCombobox";
+import { calcularCuentaCorrienteProyecto } from "@/utils/proyectoCuentaCorriente";
 
 interface Props {
   transaccionInicial?: Transaccion;
@@ -397,39 +398,87 @@ export function TransaccionFormModal({
                 {proyectoId && (() => {
                   const selected = proyectos.find((p) => p.id === proyectoId);
                   if (!selected) return null;
-                  const clienteNombre = selected.clientes?.nombre_razon_social || selected.cliente?.nombre_razon_social || "Proyecto";
-                  const total = selected.total_final !== undefined && selected.total_final !== null ? Number(selected.total_final) : 0;
+                  const clienteNombre =
+                    selected.clientes?.nombre_razon_social ||
+                    selected.cliente?.nombre_razon_social ||
+                    "Proyecto";
+                  const total =
+                    Number(selected.total_final) ||
+                    Number(selected.total_estimado) ||
+                    0;
+                  const cuenta = calcularCuentaCorrienteProyecto(
+                    selected.transacciones_resumen || [],
+                    total,
+                    isEdit ? transaccionInicial?.id : undefined
+                  );
+                  const tieneCobrosPrevios = cuenta.totalIngresosRegistradosARS > 0;
+                  const montoSugerido = tieneCobrosPrevios
+                    ? cuenta.saldoPendienteActualARS
+                    : total;
 
                   return (
                     <div className="mt-2 p-2.5 rounded-xl bg-slate-100/90 dark:bg-zinc-900/90 border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-xs gap-2">
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="text-[11px] text-slate-600 dark:text-zinc-300 truncate">
                           {tipoMovimiento === "Egreso" ? (
                             <span>
-                              Gasto imputado a: <strong className="text-slate-900 dark:text-zinc-100">{clienteNombre}</strong> (el monto ingresado se mantiene intacto)
+                              Gasto imputado a:{" "}
+                              <strong className="text-slate-900 dark:text-zinc-100">
+                                {clienteNombre}
+                              </strong>{" "}
+                              (el monto ingresado se mantiene intacto)
                             </span>
                           ) : (
                             <span>
-                              Ingreso vinculado a: <strong className="text-slate-900 dark:text-zinc-100">{clienteNombre}</strong>
+                              Ingreso vinculado a:{" "}
+                              <strong className="text-slate-900 dark:text-zinc-100">
+                                {clienteNombre}
+                              </strong>
                             </span>
                           )}
                         </p>
                         {total > 0 && (
                           <p className="text-[10px] font-mono text-slate-500 dark:text-zinc-400">
-                            Presupuesto total del proyecto: ${total.toLocaleString("es-AR")}
+                            {tipoMovimiento === "Ingreso" && tieneCobrosPrevios ? (
+                              <span>
+                                Total: ${total.toLocaleString("es-AR")} • Ya reg.:{" "}
+                                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  ${cuenta.totalIngresosRegistradosARS.toLocaleString("es-AR")}
+                                </span>{" "}
+                                • Saldo:{" "}
+                                <span
+                                  className={
+                                    cuenta.saldoPendienteActualARS > 0
+                                      ? "text-amber-600 dark:text-amber-400 font-bold"
+                                      : "text-emerald-600 dark:text-emerald-400 font-bold"
+                                  }
+                                >
+                                  ${cuenta.saldoPendienteActualARS.toLocaleString("es-AR")}
+                                </span>
+                              </span>
+                            ) : (
+                              <span>
+                                Presupuesto total del proyecto: $
+                                {total.toLocaleString("es-AR")}
+                              </span>
+                            )}
                           </p>
                         )}
                       </div>
 
-                      {/* Botón opcional solo para Ingresos: rellenar monto con total si el usuario lo desea */}
-                      {tipoMovimiento === "Ingreso" && total > 0 && (
+                      {/* Botón opcional solo para Ingresos: rellenar con Saldo Restante o Total */}
+                      {tipoMovimiento === "Ingreso" && montoSugerido > 0 && (
                         <button
                           type="button"
-                          onClick={() => setMonto(total.toString())}
+                          onClick={() => setMonto(montoSugerido.toString())}
                           className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 shrink-0 transition-colors cursor-pointer"
-                          title="Copiar el total del presupuesto al campo de monto"
+                          title={
+                            tieneCobrosPrevios
+                              ? "Copiar el saldo pendiente del proyecto al campo de monto"
+                              : "Copiar el total del presupuesto al campo de monto"
+                          }
                         >
-                          Usar Total
+                          {tieneCobrosPrevios ? "Usar Saldo" : "Usar Total"}
                         </button>
                       )}
                     </div>
