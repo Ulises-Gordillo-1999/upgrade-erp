@@ -1,12 +1,39 @@
 "use server";
 
 import { db, conn, ensureDatabaseSchema } from "@/db";
-import { inventario, categoriasInventario } from "@/db/schema";
+import { inventario, categoriasInventario, itemsProyecto } from "@/db/schema";
 import { desc, asc, eq } from "drizzle-orm";
 import { Inventario, CategoriaInventario } from "@/types/database";
 import { revalidatePath } from "next/cache";
 import { syncPreciosProyectosPendientes } from "@/app/actions/proyectos";
 import { sendPushNotificationToRoles } from "./webpush";
+import { registrarAuditoria } from "./auditoria";
+import { analizarDuplicadosInventario } from "@/utils/inventarioDuplicados";
+
+export interface ProyectoVinculadoResumen {
+  id: string;
+  clienteNombre: string;
+  estado: string;
+}
+
+export type InventarioActionResult =
+  | {
+      success: true;
+      item?: Inventario;
+      migradosCount?: number;
+    }
+  | {
+      success: false;
+      code:
+        | "DUPLICATE_NAME"
+        | "DUPLICATE_SKU"
+        | "LINKED_TO_PROJECTS"
+        | "VALIDATION_ERROR"
+        | "SERVER_ERROR";
+      error: string;
+      itemExistente?: Inventario;
+      proyectosVinculados?: ProyectoVinculadoResumen[];
+    };
 
 const DEFAULT_CATEGORIAS: Array<{ nombre: string; tipo_asociado: "Producto" | "Servicio" | "Ambos" }> = [
   // Productos (Fijos / Consumibles)
@@ -216,35 +243,168 @@ export async function getInventario(): Promise<Inventario[]> {
   }
 }
 
-export async function createItemInventario(item: Omit<Inventario, "id" | "created_at">) {
+export async function createItemInventario(
+  item: Omit<Inventario, "id" | "created_at">
+): Promise<InventarioActionResult> {
   try {
+    await ensureDatabaseSchema();
+    const nombreLimpio = item.nombre?.trim() || "";
+    const skuLimpio = item.sku?.trim() ? item.sku.trim() : null;
+
+    if (!nombreLimpio) {
+      return {
+        success: false,
+        code: "VALIDATION_ERROR",
+        error: "El nombre del producto o servicio es obligatorio.",
+      };
+    }
+
+    // Verificar duplicados exactos de nombre normalizado o SKU antes de insertar
+    const existentesRaw = await db.select().from(inventario);
+    const existentes: Inventario[] = existentesRaw.map((row) => ({
+      ...row,
+      sku: row.sku || undefined,
+      categoria: row.categoria || null,
+      precio_unitario: Number(row.precio_unitario),
+      stock_actual: row.stock_actual ?? 0,
+      stock_minimo: row.stock_minimo ?? 0,
+      created_at: row.created_at ? row.created_at.toISOString() : undefined,
+    }));
+
+    const analisis = analizarDuplicadosInventario(nombreLimpio, skuLimpio, existentes);
+
+    if (analisis.duplicadoExactoNombre) {
+      return {
+        success: false,
+        code: "DUPLICATE_NAME",
+        error: `El producto "${analisis.duplicadoExactoNombre.nombre}" ya está registrado en el catálogo. Edita su precio o stock directamente para no duplicarlo.`,
+        itemExistente: analisis.duplicadoExactoNombre,
+      };
+    }
+
+    if (analisis.duplicadoExactoSku) {
+      return {
+        success: false,
+        code: "DUPLICATE_SKU",
+        error: `El código SKU "${skuLimpio}" ya pertenece al ítem "${analisis.duplicadoExactoSku.nombre}".`,
+        itemExistente: analisis.duplicadoExactoSku,
+      };
+    }
+
     const [created] = await db
       .insert(inventario)
       .values({
         ...item,
+        nombre: nombreLimpio,
+        sku: skuLimpio,
         categoria: item.categoria ? item.categoria.trim() : null,
         precio_unitario: item.precio_unitario.toString(),
       } as any)
       .returning();
 
+    await registrarAuditoria({
+      modulo: "Inventario",
+      accion: "Crear Ítem",
+      detalle: `Registró "${created.nombre}" (${created.tipo}) con precio unitario $${created.precio_unitario} ARS.`,
+    });
+
     revalidatePath("/inventario");
     revalidatePath("/proyectos");
 
     return {
-      ...created,
-      categoria: created.categoria || null,
-      precio_unitario: Number(created.precio_unitario),
-      created_at: created.created_at ? created.created_at.toISOString() : undefined,
-    } as Inventario;
+      success: true,
+      item: {
+        ...created,
+        sku: created.sku || undefined,
+        categoria: created.categoria || null,
+        precio_unitario: Number(created.precio_unitario),
+        created_at: created.created_at ? created.created_at.toISOString() : undefined,
+      } as Inventario,
+    };
   } catch (error: any) {
     console.error("Error al crear item de inventario:", error);
-    throw new Error(error.message || "Error al crear item de inventario");
+    return {
+      success: false,
+      code: "SERVER_ERROR",
+      error: "No se pudo registrar el ítem en el catálogo. Verifica los datos e intenta nuevamente.",
+    };
   }
 }
 
-export async function updateItemInventario(id: string, item: Partial<Omit<Inventario, "id" | "created_at">>) {
+export async function updateItemInventario(
+  id: string,
+  item: Partial<Omit<Inventario, "id" | "created_at">>
+): Promise<InventarioActionResult> {
   try {
+    await ensureDatabaseSchema();
+
+    if (item.nombre !== undefined && !item.nombre.trim()) {
+      return {
+        success: false,
+        code: "VALIDATION_ERROR",
+        error: "El nombre del producto o servicio no puede quedar vacío.",
+      };
+    }
+
+    // Validar que el nuevo nombre o SKU no colisione con otro ítem distinto del catálogo
+    if (item.nombre !== undefined || item.sku !== undefined) {
+      const existentesRaw = await db.select().from(inventario);
+      const actual = existentesRaw.find((r) => r.id === id);
+      if (!actual) {
+        return {
+          success: false,
+          code: "VALIDATION_ERROR",
+          error: "El ítem que intentas actualizar ya no existe en el catálogo.",
+        };
+      }
+
+      const existentes: Inventario[] = existentesRaw.map((row) => ({
+        ...row,
+        sku: row.sku || undefined,
+        categoria: row.categoria || null,
+        precio_unitario: Number(row.precio_unitario),
+        stock_actual: row.stock_actual ?? 0,
+        stock_minimo: row.stock_minimo ?? 0,
+        created_at: row.created_at ? row.created_at.toISOString() : undefined,
+      }));
+
+      const nombreEvaluar = item.nombre !== undefined ? item.nombre.trim() : actual.nombre;
+      const skuEvaluar =
+        item.sku !== undefined ? (item.sku?.trim() || null) : actual.sku;
+
+      const analisis = analizarDuplicadosInventario(
+        nombreEvaluar,
+        skuEvaluar,
+        existentes,
+        id
+      );
+
+      if (analisis.duplicadoExactoNombre) {
+        return {
+          success: false,
+          code: "DUPLICATE_NAME",
+          error: `Ya existe otro producto con el nombre "${analisis.duplicadoExactoNombre.nombre}".`,
+          itemExistente: analisis.duplicadoExactoNombre,
+        };
+      }
+
+      if (analisis.duplicadoExactoSku) {
+        return {
+          success: false,
+          code: "DUPLICATE_SKU",
+          error: `El código SKU "${skuEvaluar}" ya está asignado a "${analisis.duplicadoExactoSku.nombre}".`,
+          itemExistente: analisis.duplicadoExactoSku,
+        };
+      }
+    }
+
     const valuesToUpdate: any = { ...item };
+    if (item.nombre !== undefined) {
+      valuesToUpdate.nombre = item.nombre.trim();
+    }
+    if (item.sku !== undefined) {
+      valuesToUpdate.sku = item.sku?.trim() ? item.sku.trim() : null;
+    }
     if (item.precio_unitario !== undefined) {
       valuesToUpdate.precio_unitario = item.precio_unitario.toString();
     }
@@ -280,29 +440,220 @@ export async function updateItemInventario(id: string, item: Partial<Omit<Invent
       }).catch(() => {});
     }
 
+    await registrarAuditoria({
+      modulo: "Inventario",
+      accion: "Actualizar Ítem",
+      detalle: `Actualizó "${updated.nombre}" — Precio: $${updated.precio_unitario} ARS, Stock: ${updated.stock_actual ?? 0}.`,
+    });
+
     revalidatePath("/inventario");
 
     return {
-      ...updated,
-      categoria: updated.categoria || null,
-      precio_unitario: Number(updated.precio_unitario),
-      created_at: updated.created_at ? updated.created_at.toISOString() : undefined,
-    } as Inventario;
+      success: true,
+      item: {
+        ...updated,
+        sku: updated.sku || undefined,
+        categoria: updated.categoria || null,
+        precio_unitario: Number(updated.precio_unitario),
+        created_at: updated.created_at ? updated.created_at.toISOString() : undefined,
+      } as Inventario,
+    };
   } catch (error: any) {
     console.error("Error al actualizar item de inventario:", error);
-    throw new Error(error.message || "Error al actualizar item de inventario");
+    return {
+      success: false,
+      code: "SERVER_ERROR",
+      error: "No se pudo actualizar el ítem en el catálogo.",
+    };
   }
 }
 
-export async function deleteItemInventario(id: string) {
+export async function deleteItemInventario(id: string): Promise<InventarioActionResult> {
   try {
+    await ensureDatabaseSchema();
+
+    const existing = await db
+      .select()
+      .from(inventario)
+      .where(eq(inventario.id, id))
+      .limit(1);
+
+    if (existing.length === 0) {
+      return { success: true };
+    }
+
+    // Verificar previamente si el ítem está referenciado en proyectos (evita excepción FK y React #441 en producción)
+    const usos = await db.query.itemsProyecto.findMany({
+      where: eq(itemsProyecto.inventario_id, id),
+      with: {
+        proyecto: {
+          with: {
+            cliente: true,
+          },
+        },
+      },
+    });
+
+    if (usos.length > 0) {
+      const mapaProyectos = new Map<string, ProyectoVinculadoResumen>();
+      for (const uso of usos) {
+        const pId = uso.proyecto_id;
+        if (!mapaProyectos.has(pId)) {
+          mapaProyectos.set(pId, {
+            id: pId,
+            clienteNombre:
+              uso.proyecto?.cliente?.nombre_razon_social ||
+              `Proyecto #${pId.substring(0, 8)}`,
+            estado: uso.proyecto?.estado || "En_Ejecucion",
+          });
+        }
+      }
+      const proyectosVinculados = Array.from(mapaProyectos.values());
+      const nombresPreview = proyectosVinculados
+        .slice(0, 3)
+        .map((p) => p.clienteNombre)
+        .join(", ");
+
+      return {
+        success: false,
+        code: "LINKED_TO_PROJECTS",
+        error: `Este producto está utilizado en ${proyectosVinculados.length} ${
+          proyectosVinculados.length === 1 ? "proyecto" : "proyectos"
+        } (${nombresPreview}${proyectosVinculados.length > 3 ? "..." : ""}), por lo que no puede borrarse en forma aislada. Si está repetido en el catálogo, unifícalo abajo con el producto que deseas conservar.`,
+        proyectosVinculados,
+      };
+    }
+
     await db.delete(inventario).where(eq(inventario.id, id));
+
+    await registrarAuditoria({
+      modulo: "Inventario",
+      accion: "Eliminar Ítem",
+      detalle: `Eliminó del catálogo el ítem "${existing[0].nombre}" ($${existing[0].precio_unitario} ARS).`,
+    });
+
     revalidatePath("/inventario");
     revalidatePath("/proyectos");
-    return true;
+    revalidatePath("/");
+    return { success: true };
   } catch (error: any) {
     console.error("Error al eliminar item de inventario:", error);
-    throw new Error(error.message || "Error al eliminar item de inventario");
+    return {
+      success: false,
+      code: "SERVER_ERROR",
+      error:
+        "No es posible eliminar este producto porque se encuentra asociado a presupuestos u obras registradas.",
+    };
+  }
+}
+
+/**
+ * Unifica un producto duplicado (`origenId`) dentro del producto principal (`destinoId`):
+ * - Reasigna los registros de `items_proyecto` hacia `destinoId` SIN tocar `precio_congelado`
+ *   de obras aprobadas/cerradas (protegiendo el historial contable al 100%).
+ * - Sincroniza únicamente presupuestos aún pendientes con el precio vigente de `destinoId`.
+ * - Permite conservar el stock del destino o sumar ambos stocks físicos.
+ * - Elimina el registro duplicado (`origenId`).
+ */
+export async function unificarItemInventario(params: {
+  origenId: string;
+  destinoId: string;
+  sumarStock: boolean;
+}): Promise<InventarioActionResult> {
+  try {
+    await ensureDatabaseSchema();
+
+    if (!params.origenId || !params.destinoId || params.origenId === params.destinoId) {
+      return {
+        success: false,
+        code: "VALIDATION_ERROR",
+        error: "Debes seleccionar un producto destino distinto al que vas a eliminar.",
+      };
+    }
+
+    const [origen] = await db
+      .select()
+      .from(inventario)
+      .where(eq(inventario.id, params.origenId))
+      .limit(1);
+
+    const [destino] = await db
+      .select()
+      .from(inventario)
+      .where(eq(inventario.id, params.destinoId))
+      .limit(1);
+
+    if (!origen || !destino) {
+      return {
+        success: false,
+        code: "VALIDATION_ERROR",
+        error: "Uno de los productos seleccionados ya no existe en el catálogo.",
+      };
+    }
+
+    const esOrigenServicio = origen.tipo === "Servicio";
+    const esDestinoServicio = destino.tipo === "Servicio";
+    if (esOrigenServicio !== esDestinoServicio) {
+      return {
+        success: false,
+        code: "VALIDATION_ERROR",
+        error: "No se puede unificar un producto físico con un Servicio de mano de obra.",
+      };
+    }
+
+    // 1. Transferir referencias en items_proyecto preservando precio_congelado intacto
+    const migrados = await db
+      .update(itemsProyecto)
+      .set({ inventario_id: params.destinoId })
+      .where(eq(itemsProyecto.inventario_id, params.origenId))
+      .returning({ id: itemsProyecto.id, proyecto_id: itemsProyecto.proyecto_id });
+
+    // 2. Opcionalmente sumar el stock del duplicado al producto principal
+    if (params.sumarStock && !esDestinoServicio) {
+      const stockCombinado = Math.max(
+        0,
+        (destino.stock_actual ?? 0) + (origen.stock_actual ?? 0)
+      );
+      await db
+        .update(inventario)
+        .set({ stock_actual: stockCombinado })
+        .where(eq(inventario.id, params.destinoId));
+    }
+
+    // 3. Sincronizar presupuestos todavía pendientes de aprobación con el precio del destino
+    await syncPreciosProyectosPendientes(
+      params.destinoId,
+      String(destino.precio_unitario)
+    );
+
+    // 4. Eliminar el producto duplicado ya desvinculado
+    await db.delete(inventario).where(eq(inventario.id, params.origenId));
+
+    await registrarAuditoria({
+      modulo: "Inventario",
+      accion: "Unificar Ítem Duplicado",
+      detalle: `Unificó "${origen.nombre}" ($${origen.precio_unitario}) en "${destino.nombre}" ($${destino.precio_unitario}). Referencias migradas: ${migrados.length}. Stock ${params.sumarStock ? "sumado" : "conservado en destino"}.`,
+    });
+
+    revalidatePath("/inventario");
+    revalidatePath("/proyectos");
+    revalidatePath("/");
+    const uniqueProjectIds = new Set(migrados.map((m) => m.proyecto_id));
+    for (const pId of uniqueProjectIds) {
+      revalidatePath(`/proyectos/${pId}`);
+    }
+
+    return {
+      success: true,
+      migradosCount: migrados.length,
+    };
+  } catch (error: any) {
+    console.error("Error al unificar ítems de inventario:", error);
+    return {
+      success: false,
+      code: "SERVER_ERROR",
+      error: "Ocurrió un error al intentar unificar los productos.",
+    };
   }
 }
 

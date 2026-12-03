@@ -25,7 +25,8 @@ import {
   Layers,
   ArrowUpDown,
 } from "lucide-react";
-import { TipoItem, CategoriaInventario } from "@/types/database";
+import { TipoItem, CategoriaInventario, Inventario } from "@/types/database";
+import { detectarIdsPosiblesDuplicadosEnCatalogo } from "@/utils/inventarioDuplicados";
 
 interface InventarioItem {
   id: string;
@@ -96,6 +97,12 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
     });
     return Array.from(setCats).sort();
   }, [categorias, inventario]);
+
+  // Detectar pares de ítems posiblemente repetidos en el catálogo actual
+  const idsPosiblesDuplicados = useMemo(
+    () => detectarIdsPosiblesDuplicadosEnCatalogo(inventario),
+    [inventario]
+  );
 
   // Estadísticas para las métricas del header
   const stats = useMemo(() => {
@@ -175,6 +182,8 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
       // 2. Filtro rápido de pills
       if (filtroRapido === "critico") {
         if (!isCritical) return false;
+      } else if (filtroRapido === "duplicados") {
+        if (!idsPosiblesDuplicados.has(item.id)) return false;
       } else if (filtroRapido === "Fijo") {
         if (item.tipo !== "Fijo") return false;
       } else if (filtroRapido === "Consumible") {
@@ -194,7 +203,7 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
 
       return true;
     });
-  }, [inventario, searchTerm, filtroRapido, categoriaFiltro, stockOverrides]);
+  }, [inventario, searchTerm, filtroRapido, categoriaFiltro, stockOverrides, idsPosiblesDuplicados]);
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -361,6 +370,23 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
             ⚠️ Stock Crítico ({stats.criticos})
           </button>
 
+          {idsPosiblesDuplicados.size > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setFiltroRapido(filtroRapido === "duplicados" ? "todos" : "duplicados")
+              }
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all shrink-0 flex items-center gap-1.5 ${
+                filtroRapido === "duplicados"
+                  ? "bg-rose-600 text-white shadow-sm shadow-rose-600/30"
+                  : "bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25"
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              Posibles Repetidos ({idsPosiblesDuplicados.size})
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setFiltroRapido("Fijo")}
@@ -505,6 +531,11 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                             <span className="truncate">{item.categoria}</span>
                           </span>
                         )}
+                        {idsPosiblesDuplicados.has(item.id) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                            Posible repetido
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -515,10 +546,14 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                       itemInicial={item as any}
                       isEdit={true}
                       categorias={categorias}
+                      inventarioExistente={inventario as Inventario[]}
                     />
                     <DeleteInventarioButton
                       id={item.id}
                       nombreItem={item.nombre}
+                      tipoItem={item.tipo}
+                      stockItem={currentStock}
+                      inventarioExistente={inventario as Inventario[]}
                     />
                   </div>
                 </div>
@@ -729,9 +764,16 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                             <Icon className="w-4 h-4" />
                           </div>
                           <div>
-                            <span className="font-bold text-slate-900 dark:text-zinc-100 block">
-                              {item.nombre}
-                            </span>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-slate-900 dark:text-zinc-100">
+                                {item.nombre}
+                              </span>
+                              {idsPosiblesDuplicados.has(item.id) && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                                  Posible repetido
+                                </span>
+                              )}
+                            </div>
                             <span className="text-[11px] text-slate-400 dark:text-zinc-500 font-mono">
                               ID: {item.id.substring(0, 8)}
                             </span>
@@ -857,10 +899,14 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                             itemInicial={item as any}
                             isEdit={true}
                             categorias={categorias}
+                            inventarioExistente={inventario as Inventario[]}
                           />
                           <DeleteInventarioButton
                             id={item.id}
                             nombreItem={item.nombre}
+                            tipoItem={item.tipo}
+                            stockItem={currentStock}
+                            inventarioExistente={inventario as Inventario[]}
                           />
                         </div>
                       </td>

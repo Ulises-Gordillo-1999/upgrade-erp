@@ -33,7 +33,10 @@ export default async function InventarioPage() {
         </div>
         <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-2.5 w-full sm:w-auto">
           <GestionarCategoriasModal categorias={categorias} />
-          <InventarioFormModal categorias={categorias} />
+          <InventarioFormModal
+            categorias={categorias}
+            inventarioExistente={inventario}
+          />
         </div>
       </div>
 

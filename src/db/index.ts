@@ -31,6 +31,7 @@ export async function ensureDatabaseSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );`,
     `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS categoria TEXT;`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_inventario_nombre_lower_trim ON inventario (LOWER(BTRIM(nombre)));`,
     `ALTER TABLE boveda_seguridad ALTER COLUMN tipo_dato TYPE TEXT;`,
     `CREATE TABLE IF NOT EXISTS tipos_credencial_boveda (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -17,6 +17,11 @@ import {
   esTransaccionLiquidacionCierre,
   generarDescripcionLiquidacion,
 } from "../src/utils/proyectoCuentaCorriente";
+import {
+  normalizarNombreInventario,
+  analizarDuplicadosInventario,
+  detectarIdsPosiblesDuplicadosEnCatalogo,
+} from "../src/utils/inventarioDuplicados";
 
 const ROOT = process.cwd();
 
@@ -443,4 +448,125 @@ test("regresión v1.29.0: CerrarObraModal permite editar manualmente el monto a 
   );
   assert.match(actionSrc, /transaccion_monto\?:\s*number/);
   assert.match(actionSrc, /calcularCuentaCorrienteProyecto\(txsPrevias,\s*totalFinalProyecto\)/);
+});
+
+// ============================================================================
+// 5. PRUEBAS UNITARIAS Y REGRESIÓN: Anti-Duplicados de Inventario y Error #441 (v1.30.0)
+// ============================================================================
+test("inventarioDuplicados: normaliza tildes, signos y espacios pero distingue capacidades distintas", () => {
+  assert.equal(
+    normalizarNombreInventario("  Combo Cámara Ezviz IP-Wifi  "),
+    normalizarNombreInventario("combo camara ezviz ip wifi")
+  );
+  assert.notEqual(
+    normalizarNombreInventario("Memoria SD Hiksemi Neo 32Gb"),
+    normalizarNombreInventario("Memoria SD Hiksemi Neo 64Gb")
+  );
+});
+
+test("inventarioDuplicados: detecta el caso real Combo Camara Ezviz (+ 2 Memorias vs + 2 Memorias SD)", () => {
+  const catalogo = [
+    {
+      id: "e0a7ef91",
+      nombre: "Combo Camara Ezviz Ip Wifi Exterior H3c 2mp 2.8mm - X2u + 2 Memorias",
+      sku: null,
+      tipo: "Fijo",
+      precio_unitario: 248774,
+      stock_actual: 9,
+    },
+    {
+      id: "mem-32",
+      nombre: "Memoria SD Hiksemi Neo 32Gb",
+      sku: "SD-32",
+      tipo: "Fijo",
+      precio_unitario: 31623,
+      stock_actual: 12,
+    },
+  ];
+
+  // 1. Duplicado exacto (con tildes/mayúsculas distintas) -> bloqueo directo
+  const exacto = analizarDuplicadosInventario(
+    "Combo Cámara Ezviz IP Wifi Exterior H3c 2mp 2.8mm - X2u + 2 Memorias",
+    null,
+    catalogo
+  );
+  assert.equal(exacto.duplicadoExactoNombre?.id, "e0a7ef91");
+
+  // 2. Casi idéntico ("... + 2 Memorias SD") -> altaSimilitud: true para ofrecer actualizar precio
+  const casiIdentico = analizarDuplicadosInventario(
+    "Combo Camara Ezviz Ip Wifi Exterior H3c 2mp 2.8mm - X2u + 2 Memorias SD",
+    null,
+    catalogo
+  );
+  assert.equal(casiIdentico.duplicadoExactoNombre, null);
+  assert.ok(casiIdentico.similares.length > 0);
+  assert.equal(casiIdentico.similares[0].item.id, "e0a7ef91");
+  assert.equal(casiIdentico.similares[0].altaSimilitud, true);
+
+  // 3. SKU repetido case-insensitive -> bloqueo directo
+  const skuRepetido = analizarDuplicadosInventario(
+    "Otro Producto",
+    "sd-32",
+    catalogo
+  );
+  assert.equal(skuRepetido.duplicadoExactoSku?.id, "mem-32");
+
+  // 4. Capacidad distinta ("64Gb" vs "32Gb") -> NO marca altaSimilitud bloqueante
+  const otraCapacidad = analizarDuplicadosInventario(
+    "Memoria SD Hiksemi Neo 64Gb",
+    null,
+    catalogo
+  );
+  assert.equal(otraCapacidad.duplicadoExactoNombre, null);
+  assert.equal(
+    otraCapacidad.similares.some((s) => s.altaSimilitud),
+    false
+  );
+});
+
+test("inventarioDuplicados: detectarIdsPosiblesDuplicadosEnCatalogo identifica ambos combos repetidos", () => {
+  const ids = detectarIdsPosiblesDuplicadosEnCatalogo([
+    {
+      id: "6ebe9e18",
+      nombre: "Combo Camara Ezviz Ip Wifi Exterior H3c 2mp 2.8mm - X2u + 2 Memorias SD",
+      tipo: "Fijo",
+      precio_unitario: 260000,
+    },
+    {
+      id: "e0a7ef91",
+      nombre: "Combo Camara Ezviz Ip Wifi Exterior H3c 2mp 2.8mm - X2u + 2 Memorias",
+      tipo: "Fijo",
+      precio_unitario: 248774,
+    },
+    {
+      id: "mem-32",
+      nombre: "Memoria SD Hiksemi Neo 32Gb",
+      tipo: "Fijo",
+      precio_unitario: 31623,
+    },
+  ]);
+
+  assert.equal(ids.has("6ebe9e18"), true);
+  assert.equal(ids.has("e0a7ef91"), true);
+  assert.equal(ids.has("mem-32"), false);
+});
+
+test("regresión v1.30.0: create/update/delete/unificar en inventario.ts devuelven objetos estructurados (sin throw Error / React #441)", () => {
+  const src = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/inventario.ts"),
+    "utf8"
+  );
+  const startIdx = src.indexOf("export async function createItemInventario");
+  const endIdx = src.indexOf("export async function ajustarStockInventario");
+  assert.ok(startIdx !== -1 && endIdx > startIdx);
+
+  const actionsBody = src.slice(startIdx, endIdx);
+  assert.doesNotMatch(
+    actionsBody,
+    /throw new Error\(/,
+    "Las Server Actions de ítems de inventario no deben hacer throw new Error (provoca Minified React error #441 en producción)"
+  );
+  assert.match(actionsBody, /code:\s*"LINKED_TO_PROJECTS"/);
+  assert.match(actionsBody, /code:\s*"DUPLICATE_NAME"/);
+  assert.match(actionsBody, /export async function unificarItemInventario/);
 });
