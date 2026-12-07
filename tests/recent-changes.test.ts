@@ -21,6 +21,9 @@ import {
   normalizarNombreInventario,
   analizarDuplicadosInventario,
   detectarIdsPosiblesDuplicadosEnCatalogo,
+  clasificarCandidatosUnificacion,
+  coincideBusquedaRelacionalInventario,
+  esProductoComboOKit,
 } from "../src/utils/inventarioDuplicados";
 
 const ROOT = process.cwd();
@@ -569,4 +572,125 @@ test("regresión v1.30.0: create/update/delete/unificar en inventario.ts devuelv
   assert.match(actionsBody, /code:\s*"LINKED_TO_PROJECTS"/);
   assert.match(actionsBody, /code:\s*"DUPLICATE_NAME"/);
   assert.match(actionsBody, /export async function unificarItemInventario/);
+});
+
+// ============================================================================
+// 6. PRUEBAS: Buscador Relacional de Unificación (v1.31.0)
+// ============================================================================
+const CATALOGO_UNIFICACION = [
+  {
+    id: "6ebe9e18",
+    nombre: "Combo Camara Ezviz Ip Wifi Exterior H3c 2mp 2.8mm - X2u + 2 Memorias SD",
+    tipo: "Fijo",
+    categoria: "Cámaras HD & Seguridad",
+    precio_unitario: 260000,
+    stock_actual: 5,
+  },
+  {
+    id: "bc2d4bed",
+    nombre: "Camara Ezviz Ip Wifi Exterior H3C 2Mp 2.8Mm",
+    tipo: "Fijo",
+    categoria: "Cámaras HD & Seguridad",
+    precio_unitario: 107301,
+    stock_actual: 10,
+  },
+  {
+    id: "combo-h8c",
+    nombre: "Combo Camara Ezviz IP Wifi Exterior H8C 2MP 4MM - X2U + 2 Memorias SD",
+    tipo: "Fijo",
+    categoria: "Cámaras HD & Seguridad",
+    precio_unitario: 290000,
+    stock_actual: 5,
+  },
+  {
+    id: "fuente-1",
+    nombre: "Fuente 12V 3A Metal Ventilada Etheos",
+    tipo: "Fijo",
+    categoria: "Energía & Fuentes",
+    precio_unitario: 15930,
+    stock_actual: 1,
+  },
+  {
+    id: "prensacable",
+    nombre: "Prensacable 7/8",
+    tipo: "Fijo",
+    categoria: "Accesorios",
+    precio_unitario: 1400,
+    stock_actual: 15,
+  },
+];
+
+const ORIGEN_COMBO_VIEJO = {
+  id: "e0a7ef91",
+  nombre: "Combo Camara Ezviz Ip Wifi Exterior H3c 2mp 2.8mm - X2u + 2 Memorias",
+  categoria: "Cámaras HD & Seguridad",
+  precio_unitario: 248774,
+};
+
+test("inventarioDuplicados: esProductoComboOKit distingue Combo/Kit/X2u de unidad individual", () => {
+  assert.equal(esProductoComboOKit("Combo Camara Ezviz H3c - X2u + 2 Memorias"), true);
+  assert.equal(esProductoComboOKit("Kit Videoportero Hikvision"), true);
+  assert.equal(esProductoComboOKit("Camara Ezviz Ip Wifi Exterior H3C 2Mp 2.8Mm"), false);
+});
+
+test("inventarioDuplicados: la cámara individual NO se marca como repetida del Combo", () => {
+  const ids = detectarIdsPosiblesDuplicadosEnCatalogo(
+    CATALOGO_UNIFICACION.filter((i) => i.id !== "combo-h8c")
+  );
+  assert.equal(ids.has("bc2d4bed"), false);
+});
+
+test("clasificarCandidatosUnificacion: el Combo H3c viejo recomienda primero el Combo H3c y deja la cámara suelta y las fuentes abajo", () => {
+  const res = clasificarCandidatosUnificacion(ORIGEN_COMBO_VIEJO, CATALOGO_UNIFICACION);
+
+  assert.equal(res.recomendados[0].item.id, "6ebe9e18");
+  assert.ok(res.recomendados[0].porcentajeSimilitud >= 80);
+  assert.equal(res.recomendados[0].diferenciaPrecio, 260000 - 248774);
+
+  // Rubros sin relación no aparecen entre recomendados
+  const idsRecomendados = res.recomendados.map((r) => r.item.id);
+  assert.equal(idsRecomendados.includes("fuente-1"), false);
+  assert.equal(idsRecomendados.includes("prensacable"), false);
+
+  // Los productos de otras categorías caen en "otros"
+  const idsOtros = res.otros.map((o) => o.item.id);
+  assert.ok(idsOtros.includes("fuente-1"));
+  assert.ok(idsOtros.includes("prensacable"));
+
+  // El origen nunca se ofrece como destino
+  const todos = [...res.recomendados, ...res.mismaCategoria, ...res.otros];
+  assert.equal(todos.some((t) => t.item.id === ORIGEN_COMBO_VIEJO.id), false);
+});
+
+test("coincideBusquedaRelacionalInventario: busca palabras sueltas en cualquier orden, sin tildes", () => {
+  const combo = CATALOGO_UNIFICACION[0];
+  assert.equal(coincideBusquedaRelacionalInventario(combo, "h3c combo"), true);
+  assert.equal(coincideBusquedaRelacionalInventario(combo, "camaras seguridad"), true);
+  assert.equal(coincideBusquedaRelacionalInventario(combo, "260000"), true);
+  assert.equal(coincideBusquedaRelacionalInventario(combo, "fuente etheos"), false);
+
+  const filtrado = clasificarCandidatosUnificacion(
+    ORIGEN_COMBO_VIEJO,
+    CATALOGO_UNIFICACION,
+    "fuente 3a"
+  );
+  assert.equal(filtrado.totalCoincidencias, 1);
+  assert.equal(filtrado.otros[0].item.id, "fuente-1");
+});
+
+test("regresión v1.31.0: DeleteInventarioButton usa el combobox relacional (sin <select> nativo de destino)", () => {
+  const src = fs.readFileSync(
+    path.join(ROOT, "src/components/inventario/DeleteInventarioButton.tsx"),
+    "utf8"
+  );
+  assert.match(src, /InventarioUnificarCombobox/);
+  assert.doesNotMatch(src, /<select/);
+
+  const combo = fs.readFileSync(
+    path.join(ROOT, "src/components/inventario/InventarioUnificarCombobox.tsx"),
+    "utf8"
+  );
+  assert.match(combo, /createPortal\(/);
+  assert.match(combo, /z-\[9999\]/);
+  assert.match(combo, /clasificarCandidatosUnificacion/);
 });

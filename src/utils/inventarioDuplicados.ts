@@ -21,6 +21,32 @@ export interface ResultadoAnalisisDuplicados<T extends ItemInventarioResumen = I
   similares: ItemSimilarDetectado<T>[];
 }
 
+export type GrupoRelacionalUnificacion =
+  | "recomendados"
+  | "misma_categoria"
+  | "otros";
+
+export interface CandidatoRelacionalUnificacion<
+  T extends ItemInventarioResumen = ItemInventarioResumen
+> {
+  item: T;
+  similitud: number;
+  porcentajeSimilitud: number;
+  mismaCategoria: boolean;
+  diferenciaPrecio: number;
+  puntajeRelacional: number;
+  grupo: GrupoRelacionalUnificacion;
+}
+
+export interface ResultadoClasificacionUnificacion<
+  T extends ItemInventarioResumen = ItemInventarioResumen
+> {
+  recomendados: CandidatoRelacionalUnificacion<T>[];
+  mismaCategoria: CandidatoRelacionalUnificacion<T>[];
+  otros: CandidatoRelacionalUnificacion<T>[];
+  totalCoincidencias: number;
+}
+
 const STOPWORDS = new Set([
   "de",
   "del",
@@ -38,6 +64,15 @@ const STOPWORDS = new Set([
   "a",
   "un",
   "una",
+]);
+
+const BUNDLE_KEYWORDS = new Set([
+  "combo",
+  "combos",
+  "kit",
+  "kits",
+  "pack",
+  "packs",
 ]);
 
 /**
@@ -75,8 +110,25 @@ function extraerTokensSignificativos(nombreNormalizado: string): string[] {
 }
 
 /**
+ * Determina si un nombre corresponde a un Combo / Kit / Pack multi-unidad (ej. "Combo ...", "Kit ...", "X2u", "X4u")
+ * para no confundirlo con una unidad individual suelta del mismo equipo.
+ */
+export function esProductoComboOKit(nombre?: string | null): boolean {
+  const norm = normalizarNombreInventario(nombre);
+  if (!norm) return false;
+  const tokens = norm.split(" ");
+  for (const tk of tokens) {
+    if (BUNDLE_KEYWORDS.has(tk)) return true;
+    // Detecta multiplicadores de pack como "x2", "x2u", "x4u", "x10u" (excluyendo x1)
+    if (/^x([2-9]|\d{2,})u?$/.test(tk)) return true;
+  }
+  return false;
+}
+
+/**
  * Calcula similitud entre dos nombres normalizados combinando coincidencia de tokens
- * significativos (Dice + Overlap) y contención de prefijo/subcadena.
+ * significativos (Dice + Overlap), contención de subcadena, validación numérica
+ * y distinción entre Combo/Kit vs Unidad individual.
  */
 export function calcularSimilitudNombres(nombreA: string, nombreB: string): number {
   const normA = normalizarNombreInventario(nombreA);
@@ -99,9 +151,10 @@ export function calcularSimilitudNombres(nombreA: string, nombreB: string): numb
 
   if (interseccion === 0) return 0;
 
-  // Si ambos tienen números/especificaciones técnicas clave (ej. "2mp" vs "4mp", "32gb" vs "64gb")
-  // penalizar ligeramente cuando difieren para no marcar como "casi idéntico" otra capacidad distinta,
-  // pero manteniendo visibilidad como sugerencia si comparten casi todo el nombre.
+  const conflictoComboUnidad =
+    esProductoComboOKit(normA) !== esProductoComboOKit(normB);
+
+  // Detectar si difieren especificaciones alfanuméricas (ej. "h3c" vs "h8c", "2mp" vs "4mp", "32gb" vs "64gb")
   const specsA = Array.from(setA).filter((t) => /\d/.test(t));
   const specsB = Array.from(setB).filter((t) => /\d/.test(t));
   let conflictoNumerico = false;
@@ -121,9 +174,12 @@ export function calcularSimilitudNombres(nombreA: string, nombreB: string): numb
 
   let score = dice * 0.65 + overlap * 0.35;
 
-  // Bonificación si uno de los nombres contiene completamente al otro (ej. "... + 2 Memorias" vs "... + 2 Memorias SD")
+  // Bonificación por subcadena completa SOLO cuando ambos son Combo o ambos son Unidad individual
+  // (ej. "Combo ... + 2 Memorias" vs "Combo ... + 2 Memorias SD", sin mezclar "Camara H3C" suelta con "Combo Camara H3c")
   if (
-    (normA.length >= 10 && normB.length >= 10) &&
+    !conflictoComboUnidad &&
+    normA.length >= 10 &&
+    normB.length >= 10 &&
     (normA.includes(normB) || normB.includes(normA))
   ) {
     score = Math.max(score, 0.88);
@@ -131,6 +187,11 @@ export function calcularSimilitudNombres(nombreA: string, nombreB: string): numb
 
   if (conflictoNumerico) {
     score = Math.min(score * 0.75, 0.72);
+  }
+
+  if (conflictoComboUnidad) {
+    // Nunca considerar repetido un Combo/Kit frente a la unidad suelta
+    score = Math.min(score * 0.65, 0.58);
   }
 
   return Math.round(Math.min(0.99, score) * 100) / 100;
@@ -186,6 +247,124 @@ export function analizarDuplicadosInventario<T extends ItemInventarioResumen>(
     duplicadoExactoNombre,
     duplicadoExactoSku,
     similares: similares.slice(0, 4),
+  };
+}
+
+/**
+ * Verifica si un ítem coincide con una búsqueda multi-palabra en cualquier orden
+ * (evaluando nombre, SKU, categoría y precio sin importar tildes o mayúsculas).
+ */
+export function coincideBusquedaRelacionalInventario(
+  item: ItemInventarioResumen,
+  query: string
+): boolean {
+  const normQuery = normalizarNombreInventario(query);
+  if (!normQuery) return true;
+
+  const queryTokens = normQuery.split(" ").filter(Boolean);
+  if (queryTokens.length === 0) return true;
+
+  const precioTexto = String(Math.round(Number(item.precio_unitario) || 0));
+  const searchableBlob = [
+    normalizarNombreInventario(item.nombre),
+    normalizarNombreInventario(item.sku || ""),
+    normalizarNombreInventario(item.categoria || ""),
+    precioTexto,
+  ].join(" ");
+
+  return queryTokens.every((tk) => searchableBlob.includes(tk));
+}
+
+/**
+ * Clasifica y ordena relacionalmente los productos candidatos para unificar un ítem duplicado:
+ * 1) `recomendados`: alta relación semántica/técnica con el producto origen (similitud >= 0.45)
+ * 2) `mismaCategoria`: otros productos de la misma categoría (sin ruido de otros rubros)
+ * 3) `otros`: resto del catálogo (ocultos por defecto salvo que el usuario expanda o busque)
+ */
+export function clasificarCandidatosUnificacion<T extends ItemInventarioResumen>(
+  origen: Pick<
+    ItemInventarioResumen,
+    "id" | "nombre" | "categoria" | "precio_unitario"
+  >,
+  candidatos: T[],
+  busqueda: string = ""
+): ResultadoClasificacionUnificacion<T> {
+  const catOrigenNorm = (origen.categoria || "").trim().toLowerCase();
+  const precioOrigen = Number(origen.precio_unitario) || 0;
+
+  const recomendados: CandidatoRelacionalUnificacion<T>[] = [];
+  const mismaCategoria: CandidatoRelacionalUnificacion<T>[] = [];
+  const otros: CandidatoRelacionalUnificacion<T>[] = [];
+
+  for (const item of candidatos) {
+    if (item.id === origen.id) continue;
+    if (busqueda.trim() && !coincideBusquedaRelacionalInventario(item, busqueda)) {
+      continue;
+    }
+
+    const similitud = calcularSimilitudNombres(origen.nombre, item.nombre);
+    const porcentajeSimilitud = Math.round(similitud * 100);
+    const catItemNorm = (item.categoria || "").trim().toLowerCase();
+    const esMismaCat = Boolean(catOrigenNorm && catOrigenNorm === catItemNorm);
+
+    const precioItem = Number(item.precio_unitario) || 0;
+    const diferenciaPrecio = Math.round((precioItem - precioOrigen) * 100) / 100;
+    const proximidadPrecio =
+      precioOrigen > 0 && precioItem > 0
+        ? Math.min(precioOrigen, precioItem) / Math.max(precioOrigen, precioItem)
+        : 0;
+
+    const puntajeRelacional =
+      Math.round(
+        (similitud * 100 + (esMismaCat ? 12 : 0) + proximidadPrecio * 8) * 100
+      ) / 100;
+
+    const grupo: GrupoRelacionalUnificacion =
+      similitud >= 0.45
+        ? "recomendados"
+        : esMismaCat
+        ? "misma_categoria"
+        : "otros";
+
+    const entry: CandidatoRelacionalUnificacion<T> = {
+      item,
+      similitud,
+      porcentajeSimilitud,
+      mismaCategoria: esMismaCat,
+      diferenciaPrecio,
+      puntajeRelacional,
+      grupo,
+    };
+
+    if (grupo === "recomendados") {
+      recomendados.push(entry);
+    } else if (grupo === "misma_categoria") {
+      mismaCategoria.push(entry);
+    } else {
+      otros.push(entry);
+    }
+  }
+
+  const sortByScoreThenName = (
+    a: CandidatoRelacionalUnificacion<T>,
+    b: CandidatoRelacionalUnificacion<T>
+  ) => {
+    if (b.puntajeRelacional !== a.puntajeRelacional) {
+      return b.puntajeRelacional - a.puntajeRelacional;
+    }
+    return a.item.nombre.localeCompare(b.item.nombre, "es");
+  };
+
+  recomendados.sort(sortByScoreThenName);
+  mismaCategoria.sort(sortByScoreThenName);
+  otros.sort(sortByScoreThenName);
+
+  return {
+    recomendados,
+    mismaCategoria,
+    otros,
+    totalCoincidencias:
+      recomendados.length + mismaCategoria.length + otros.length,
   };
 }
 

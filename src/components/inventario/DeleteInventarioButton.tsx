@@ -9,7 +9,6 @@ import {
   X,
   PackageX,
   GitMerge,
-  Search,
   FolderGit2,
 } from "lucide-react";
 import {
@@ -18,7 +17,8 @@ import {
   ProyectoVinculadoResumen,
 } from "@/app/actions/inventario";
 import { Inventario, TipoItem } from "@/types/database";
-import { analizarDuplicadosInventario } from "@/utils/inventarioDuplicados";
+import { clasificarCandidatosUnificacion } from "@/utils/inventarioDuplicados";
+import { InventarioUnificarCombobox } from "./InventarioUnificarCombobox";
 import { useRouter } from "next/navigation";
 
 interface Props {
@@ -48,7 +48,21 @@ export function DeleteInventarioButton({
   const [modoUnificar, setModoUnificar] = useState(false);
   const [destinoId, setDestinoId] = useState<string>("");
   const [sumarStock, setSumarStock] = useState<boolean>(false);
-  const [busquedaDestino, setBusquedaDestino] = useState<string>("");
+
+  const origenItem = useMemo(
+    () => inventarioExistente.find((i) => i.id === id) || null,
+    [inventarioExistente, id]
+  );
+
+  const origenInfo = useMemo(
+    () => ({
+      id,
+      nombre: origenItem?.nombre || nombreItem,
+      categoria: origenItem?.categoria || null,
+      precio_unitario: origenItem?.precio_unitario ?? 0,
+    }),
+    [id, origenItem, nombreItem]
+  );
 
   // Candidatos compatibles del catálogo (mismo grupo físico vs Servicio, excluyendo el actual)
   const candidatosCompatibles = useMemo(() => {
@@ -58,29 +72,20 @@ export function DeleteInventarioButton({
     );
   }, [inventarioExistente, id, tipoItem]);
 
-  // Sugerencia automática del gemelo más parecido en el catálogo (ej. el de $260.000 frente al de $248.774)
+  // Preseleccionar automáticamente solo cuando existe una coincidencia relacional fuerte (>= 75%)
   const mejorSugerenciaId = useMemo(() => {
-    const analisis = analizarDuplicadosInventario(
-      nombreItem,
-      null,
-      candidatosCompatibles,
-      id
+    const clasificacion = clasificarCandidatosUnificacion(
+      origenInfo,
+      candidatosCompatibles
     );
-    if (analisis.duplicadoExactoNombre) return analisis.duplicadoExactoNombre.id;
-    if (analisis.similares.length > 0) return analisis.similares[0].item.id;
+    if (
+      clasificacion.recomendados.length > 0 &&
+      clasificacion.recomendados[0].similitud >= 0.75
+    ) {
+      return clasificacion.recomendados[0].item.id;
+    }
     return "";
-  }, [nombreItem, candidatosCompatibles, id]);
-
-  const candidatosFiltrados = useMemo(() => {
-    const q = busquedaDestino.trim().toLowerCase();
-    if (!q) return candidatosCompatibles;
-    return candidatosCompatibles.filter(
-      (i) =>
-        i.nombre.toLowerCase().includes(q) ||
-        (i.sku || "").toLowerCase().includes(q) ||
-        i.id === destinoId
-    );
-  }, [candidatosCompatibles, busquedaDestino, destinoId]);
+  }, [origenInfo, candidatosCompatibles]);
 
   const destinoSeleccionado = useMemo(
     () => candidatosCompatibles.find((i) => i.id === destinoId) || null,
@@ -99,7 +104,6 @@ export function DeleteInventarioButton({
     setModoUnificar(false);
     setDestinoId(mejorSugerenciaId);
     setSumarStock(false);
-    setBusquedaDestino("");
     setIsOpen(true);
   };
 
@@ -141,7 +145,9 @@ export function DeleteInventarioButton({
 
   const handleUnificar = async () => {
     if (!destinoId) {
-      setErrorMsg("Selecciona el producto principal con el que deseas unificar este ítem.");
+      setErrorMsg(
+        "Selecciona el producto principal con el que deseas unificar este ítem."
+      );
       return;
     }
 
@@ -208,11 +214,16 @@ export function DeleteInventarioButton({
                         ? "Unificar y Eliminar Duplicado"
                         : "¿Eliminar del inventario?"}
                     </h3>
-                    <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
-                      Ítem:{" "}
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 line-clamp-2">
+                      Duplicado a eliminar:{" "}
                       <span className="text-slate-800 dark:text-zinc-200 font-semibold">
-                        {nombreItem}
+                        {origenInfo.nombre}
                       </span>
+                      {origenInfo.precio_unitario > 0 && (
+                        <span className="font-mono text-[11px] text-rose-600 dark:text-rose-400 ml-1.5">
+                          ({formatARS(origenInfo.precio_unitario)})
+                        </span>
+                      )}
                     </p>
                   </div>
                 </div>
@@ -284,51 +295,33 @@ export function DeleteInventarioButton({
                 </div>
               )}
 
-              {/* Panel de Unificación de Duplicados */}
+              {/* Panel de Unificación de Duplicados con Combobox Relacional */}
               {modoUnificar && candidatosCompatibles.length > 0 && (
                 <div className="p-4 rounded-xl bg-cyan-500/[0.06] dark:bg-cyan-950/25 border border-cyan-500/25 space-y-3.5 text-xs animate-in fade-in duration-150">
                   <div className="space-y-1">
                     <p className="font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5">
                       <GitMerge className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                      Selecciona el producto principal que deseas conservar:
+                      Producto principal que quedará en el catálogo:
                     </p>
                     <p className="text-[11px] text-slate-600 dark:text-zinc-400">
-                      Los proyectos donde figuraba este duplicado apuntarán al producto elegido,{" "}
-                      <strong>conservando intactos sus precios congelados históricos</strong>.
+                      Se priorizan productos similares y de la misma categoría. Los proyectos históricos{" "}
+                      <strong>conservan intactos sus precios congelados</strong>.
                     </p>
                   </div>
 
-                  {candidatosCompatibles.length > 6 && (
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={busquedaDestino}
-                        onChange={(e) => setBusquedaDestino(e.target.value)}
-                        placeholder="Filtrar producto destino..."
-                        className="w-full min-h-[38px] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-lg pl-8 pr-3 py-1.5 text-base sm:text-xs text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-cyan-500"
-                      />
-                    </div>
-                  )}
-
-                  <select
+                  <InventarioUnificarCombobox
+                    origen={origenInfo}
+                    candidatos={candidatosCompatibles}
                     value={destinoId}
-                    onChange={(e) => setDestinoId(e.target.value)}
-                    className="w-full min-h-[44px] bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 rounded-xl px-3 py-2 text-base sm:text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-cyan-500 [color-scheme:light] dark:[color-scheme:dark]"
-                  >
-                    <option value="">-- Seleccionar producto a conservar --</option>
-                    {candidatosFiltrados.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.nombre} — {formatARS(item.precio_unitario)}
-                        {item.tipo !== "Servicio"
-                          ? ` (Stock: ${item.stock_actual ?? 0} u.)`
-                          : ""}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(selectedId) => {
+                      setDestinoId(selectedId);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    disabled={loading}
+                  />
 
                   {destinoSeleccionado && tipoItem !== "Servicio" && (
-                    <div className="space-y-2 pt-1 border-t border-cyan-500/15">
+                    <div className="space-y-2 pt-1.5 border-t border-cyan-500/15">
                       <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-zinc-400 block">
                         ¿Cómo deseas manejar el stock físico?
                       </span>
