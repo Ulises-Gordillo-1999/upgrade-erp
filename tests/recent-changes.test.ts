@@ -265,8 +265,14 @@ test("regresión v1.26.2: ExportarPDFButton calcula el total a partir de subtota
 test("regresión v1.28.0: proyectos/[id]/page.tsx desacopla isFinalizado de isLiquidado", () => {
   const src = fs.readFileSync(path.join(ROOT, "src/app/proyectos/[id]/page.tsx"), "utf8");
   assert.match(src, /const isLiquidado = Boolean\(proyecto\.stock_descontado\)/);
-  assert.match(src, /isFinalizado=\{isLiquidado\}/);
   assert.match(src, /Pendiente de Liquidar/);
+
+  // Las DOS instancias de <CerrarObraModal> (header desktop y dock móvil) deben usar isLiquidado.
+  // Un solo match no alcanza: antes la barra móvil podía quedar con isFinalizado={isFinalizado}
+  // y mostrar "Obra Liquidada" sin haber liquidado.
+  const usos = src.match(/isFinalizado=\{isLiquidado\}/g) || [];
+  assert.equal(usos.length, 2, "Ambas instancias de CerrarObraModal deben recibir isFinalizado={isLiquidado}");
+  assert.doesNotMatch(src, /isFinalizado=\{isFinalizado\}/);
 });
 
 test("regresión v1.28.2: FinanzasTable usa botón PDF compacto sin texto y tooltip accesible WCAG", () => {
