@@ -700,3 +700,23 @@ test("regresión v1.31.0: DeleteInventarioButton usa el combobox relacional (sin
   assert.match(combo, /z-\[9999\]/);
   assert.match(combo, /clasificarCandidatosUnificacion/);
 });
+
+test("regresión v1.31.1: unificarItemInventario es atómico (db.transaction + FOR UPDATE + sync en tx)", () => {
+  const src = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/inventario.ts"),
+    "utf8"
+  );
+  const startIdx = src.indexOf("export async function unificarItemInventario");
+  const endIdx = src.indexOf("export async function ajustarStockInventario");
+  assert.ok(startIdx !== -1 && endIdx > startIdx);
+
+  const fnBody = src.slice(startIdx, endIdx);
+  assert.match(fnBody, /db\.transaction\(async \(tx\)/);
+  assert.match(fnBody, /\.for\("update"\)/);
+  assert.match(fnBody, /syncPreciosProyectosPendientesWithExecutor\(\s*tx,/);
+  assert.doesNotMatch(
+    fnBody,
+    /\bawait db\.(select|update|delete|insert)\b/,
+    "Todas las escrituras/lecturas dentro de unificarItemInventario deben pasar por tx"
+  );
+});

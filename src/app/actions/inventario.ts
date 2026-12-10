@@ -2,10 +2,11 @@
 
 import { db, conn, ensureDatabaseSchema } from "@/db";
 import { inventario, categoriasInventario, itemsProyecto } from "@/db/schema";
-import { desc, asc, eq } from "drizzle-orm";
+import { desc, asc, eq, inArray } from "drizzle-orm";
 import { Inventario, CategoriaInventario } from "@/types/database";
 import { revalidatePath } from "next/cache";
 import { syncPreciosProyectosPendientes } from "@/app/actions/proyectos";
+import { syncPreciosProyectosPendientesWithExecutor } from "@/lib/proyectos-sync";
 import { sendPushNotificationToRoles } from "./webpush";
 import { registrarAuditoria } from "./auditoria";
 import { analizarDuplicadosInventario } from "@/utils/inventarioDuplicados";
@@ -571,63 +572,95 @@ export async function unificarItemInventario(params: {
       };
     }
 
-    const [origen] = await db
-      .select()
-      .from(inventario)
-      .where(eq(inventario.id, params.origenId))
-      .limit(1);
+    const txOutcome = await db.transaction(async (tx) => {
+      // Bloquear ambas filas en orden determinístico de UUID para evitar deadlocks y doble ejecución
+      const lockedRows = await tx
+        .select()
+        .from(inventario)
+        .where(inArray(inventario.id, [params.origenId, params.destinoId]))
+        .orderBy(asc(inventario.id))
+        .for("update");
 
-    const [destino] = await db
-      .select()
-      .from(inventario)
-      .where(eq(inventario.id, params.destinoId))
-      .limit(1);
+      const origen = lockedRows.find((r) => r.id === params.origenId);
+      const destino = lockedRows.find((r) => r.id === params.destinoId);
 
-    if (!origen || !destino) {
-      return {
-        success: false,
-        code: "VALIDATION_ERROR",
-        error: "Uno de los productos seleccionados ya no existe en el catálogo.",
-      };
-    }
+      if (!origen || !destino) {
+        return {
+          ok: false as const,
+          result: {
+            success: false,
+            code: "VALIDATION_ERROR",
+            error: "Uno de los productos seleccionados ya no existe en el catálogo.",
+          } satisfies InventarioActionResult,
+        };
+      }
 
-    const esOrigenServicio = origen.tipo === "Servicio";
-    const esDestinoServicio = destino.tipo === "Servicio";
-    if (esOrigenServicio !== esDestinoServicio) {
-      return {
-        success: false,
-        code: "VALIDATION_ERROR",
-        error: "No se puede unificar un producto físico con un Servicio de mano de obra.",
-      };
-    }
+      const esOrigenServicio = origen.tipo === "Servicio";
+      const esDestinoServicio = destino.tipo === "Servicio";
+      if (esOrigenServicio !== esDestinoServicio) {
+        return {
+          ok: false as const,
+          result: {
+            success: false,
+            code: "VALIDATION_ERROR",
+            error:
+              "No se puede unificar un producto físico con un Servicio de mano de obra.",
+          } satisfies InventarioActionResult,
+        };
+      }
 
-    // 1. Transferir referencias en items_proyecto preservando precio_congelado intacto
-    const migrados = await db
-      .update(itemsProyecto)
-      .set({ inventario_id: params.destinoId })
-      .where(eq(itemsProyecto.inventario_id, params.origenId))
-      .returning({ id: itemsProyecto.id, proyecto_id: itemsProyecto.proyecto_id });
+      // 1. Transferir referencias en items_proyecto preservando precio_congelado intacto
+      const migrados = await tx
+        .update(itemsProyecto)
+        .set({ inventario_id: params.destinoId })
+        .where(eq(itemsProyecto.inventario_id, params.origenId))
+        .returning({
+          id: itemsProyecto.id,
+          proyecto_id: itemsProyecto.proyecto_id,
+        });
 
-    // 2. Opcionalmente sumar el stock del duplicado al producto principal
-    if (params.sumarStock && !esDestinoServicio) {
-      const stockCombinado = Math.max(
-        0,
-        (destino.stock_actual ?? 0) + (origen.stock_actual ?? 0)
+      // 2. Opcionalmente sumar el stock del duplicado al producto principal (en una sola tx atómica)
+      if (params.sumarStock && !esDestinoServicio) {
+        const stockCombinado = Math.max(
+          0,
+          (destino.stock_actual ?? 0) + (origen.stock_actual ?? 0)
+        );
+        await tx
+          .update(inventario)
+          .set({ stock_actual: stockCombinado })
+          .where(eq(inventario.id, params.destinoId));
+      }
+
+      // 3. Sincronizar presupuestos todavía pendientes de aprobación con el precio del destino dentro de la misma tx
+      await syncPreciosProyectosPendientesWithExecutor(
+        tx,
+        params.destinoId,
+        String(destino.precio_unitario)
       );
-      await db
-        .update(inventario)
-        .set({ stock_actual: stockCombinado })
-        .where(eq(inventario.id, params.destinoId));
+
+      // 4. Eliminar el producto duplicado ya desvinculado
+      const deleted = await tx
+        .delete(inventario)
+        .where(eq(inventario.id, params.origenId))
+        .returning({ id: inventario.id });
+
+      if (deleted.length === 0) {
+        tx.rollback();
+      }
+
+      return {
+        ok: true as const,
+        origen,
+        destino,
+        migrados,
+      };
+    });
+
+    if (!txOutcome.ok) {
+      return txOutcome.result;
     }
 
-    // 3. Sincronizar presupuestos todavía pendientes de aprobación con el precio del destino
-    await syncPreciosProyectosPendientes(
-      params.destinoId,
-      String(destino.precio_unitario)
-    );
-
-    // 4. Eliminar el producto duplicado ya desvinculado
-    await db.delete(inventario).where(eq(inventario.id, params.origenId));
+    const { origen, destino, migrados } = txOutcome;
 
     await registrarAuditoria({
       modulo: "Inventario",

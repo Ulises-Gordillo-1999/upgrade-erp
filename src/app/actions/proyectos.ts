@@ -20,6 +20,10 @@ import {
   generarDescripcionLiquidacion,
   roundCurrency,
 } from "@/utils/proyectoCuentaCorriente";
+import {
+  recalculateProjectTotalsWithExecutor,
+  syncPreciosProyectosPendientesWithExecutor,
+} from "@/lib/proyectos-sync";
 
 export async function getProyectos() {
   try {
@@ -612,34 +616,7 @@ export async function removeItemFromProyecto(id: string, proyecto_id: string) {
 }
 
 async function recalculateProjectTotals(proyecto_id: string) {
-  const items = await db
-    .select({
-      precio_congelado: itemsProyecto.precio_congelado,
-      cantidad_estimada: itemsProyecto.cantidad_estimada,
-      cantidad_real: itemsProyecto.cantidad_real,
-    })
-    .from(itemsProyecto)
-    .where(eq(itemsProyecto.proyecto_id, proyecto_id));
-
-  let total_estimado = 0;
-  let total_final = 0;
-
-  items.forEach((item) => {
-    const precio = Number(item.precio_congelado);
-    const cantEst = Number(item.cantidad_estimada || 0);
-    const cantReal = item.cantidad_real !== null ? Number(item.cantidad_real) : cantEst;
-
-    total_estimado += precio * cantEst;
-    total_final += precio * cantReal;
-  });
-
-  await db
-    .update(proyectos)
-    .set({
-      total_estimado: total_estimado.toFixed(2),
-      total_final: total_final.toFixed(2),
-    })
-    .where(eq(proyectos.id, proyecto_id));
+  await recalculateProjectTotalsWithExecutor(db, proyecto_id);
 }
 
 export async function syncPreciosProyectosPendientes(
@@ -647,45 +624,11 @@ export async function syncPreciosProyectosPendientes(
   nuevoPrecio?: string
 ) {
   try {
-    const proyectosPendientes = await db.query.proyectos.findMany({
-      where: inArray(proyectos.estado, [
-        "Borrador_Bot",
-        "Pendiente_Aprobacion_Cliente",
-      ]),
-      with: {
-        items: {
-          with: {
-            inventario: true,
-          },
-        },
-      },
-    });
-
-    for (const proj of proyectosPendientes) {
-      let huboCambios = false;
-
-      for (const it of proj.items) {
-        if (inventarioId && it.inventario_id !== inventarioId) continue;
-        if (!it.inventario) continue;
-
-        const precioAUsar =
-          inventarioId && nuevoPrecio !== undefined
-            ? Number(nuevoPrecio)
-            : Number(it.inventario.precio_unitario);
-
-        if (Number(it.precio_congelado) !== precioAUsar) {
-          await db
-            .update(itemsProyecto)
-            .set({ precio_congelado: precioAUsar.toFixed(2) })
-            .where(eq(itemsProyecto.id, it.id));
-          huboCambios = true;
-        }
-      }
-
-      if (huboCambios) {
-        await recalculateProjectTotals(proj.id);
-      }
-    }
+    await syncPreciosProyectosPendientesWithExecutor(
+      db,
+      inventarioId,
+      nuevoPrecio
+    );
   } catch (error) {
     console.error("Error al sincronizar precios en proyectos pendientes:", error);
   }
