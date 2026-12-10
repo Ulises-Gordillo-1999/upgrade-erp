@@ -147,6 +147,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       .where(
         and(
           ne(inventario.tipo, "Servicio"),
+          ne(inventario.origen_stock, "Proveedor"),
           sql`${inventario.stock_actual} <= ${inventario.stock_minimo}`
         )
       )

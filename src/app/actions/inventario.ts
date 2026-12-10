@@ -1,15 +1,69 @@
 "use server";
 
 import { db, conn, ensureDatabaseSchema } from "@/db";
-import { inventario, categoriasInventario, itemsProyecto } from "@/db/schema";
-import { desc, asc, eq, inArray } from "drizzle-orm";
-import { Inventario, CategoriaInventario } from "@/types/database";
+import {
+  inventario,
+  categoriasInventario,
+  itemsProyecto,
+  configuracionErp,
+} from "@/db/schema";
+import { desc, asc, eq, inArray, and, isNotNull } from "drizzle-orm";
+import { Inventario, CategoriaInventario, OrigenStock } from "@/types/database";
 import { revalidatePath } from "next/cache";
 import { syncPreciosProyectosPendientes } from "@/app/actions/proyectos";
 import { syncPreciosProyectosPendientesWithExecutor } from "@/lib/proyectos-sync";
+import { fetchDatosProductoProveedor } from "@/lib/proveedor-scraper";
+import {
+  calcularPreciosProveedor,
+  DatosProductoProveedorExtraidos,
+  validarUrlProveedor,
+} from "@/utils/proveedorPricing";
 import { sendPushNotificationToRoles } from "./webpush";
 import { registrarAuditoria } from "./auditoria";
 import { analizarDuplicadosInventario } from "@/utils/inventarioDuplicados";
+
+const CONFIG_KEY_PERSALTUM_GREMIO_PCT = "persaltum_descuento_gremio_pct";
+
+function serializeInventarioRow(row: typeof inventario.$inferSelect): Inventario {
+  return {
+    id: row.id,
+    sku: row.sku || undefined,
+    nombre: row.nombre,
+    tipo: row.tipo,
+    categoria: row.categoria || null,
+    precio_unitario: Number(row.precio_unitario),
+    stock_actual: row.stock_actual ?? 0,
+    stock_minimo: row.stock_minimo ?? 0,
+    origen_stock: (row.origen_stock as OrigenStock) || "Propio",
+    proveedor_nombre: row.proveedor_nombre || null,
+    proveedor_url: row.proveedor_url || null,
+    precio_proveedor_lista:
+      row.precio_proveedor_lista !== null && row.precio_proveedor_lista !== undefined
+        ? Number(row.precio_proveedor_lista)
+        : null,
+    recargo_venta_pct:
+      row.recargo_venta_pct !== null && row.recargo_venta_pct !== undefined
+        ? Number(row.recargo_venta_pct)
+        : 0,
+    descuento_gremio_pct:
+      row.descuento_gremio_pct !== null && row.descuento_gremio_pct !== undefined
+        ? Number(row.descuento_gremio_pct)
+        : 0,
+    precio_gremio:
+      row.precio_gremio !== null && row.precio_gremio !== undefined
+        ? Number(row.precio_gremio)
+        : null,
+    stock_proveedor:
+      row.stock_proveedor !== null && row.stock_proveedor !== undefined
+        ? Number(row.stock_proveedor)
+        : null,
+    proveedor_disponible: row.proveedor_disponible ?? true,
+    ultima_sincronizacion_at: row.ultima_sincronizacion_at
+      ? row.ultima_sincronizacion_at.toISOString()
+      : null,
+    created_at: row.created_at ? row.created_at.toISOString() : undefined,
+  };
+}
 
 export interface ProyectoVinculadoResumen {
   id: string;
@@ -210,16 +264,11 @@ export async function getInventario(): Promise<Inventario[]> {
       .from(inventario)
       .orderBy(desc(inventario.created_at));
 
-    return data.map((item) => ({
-      ...item,
-      categoria: item.categoria || null,
-      precio_unitario: Number(item.precio_unitario),
-      created_at: item.created_at ? item.created_at.toISOString() : undefined,
-    })) as Inventario[];
+    return data.map(serializeInventarioRow);
   } catch (error: any) {
     console.warn("Aviso al obtener inventario con esquema completo, aplicando fallback:", error);
     try {
-      // Fallback seguro en caso de que la columna 'categoria' aún no exista en PostgreSQL
+      // Fallback seguro en caso de que falte alguna columna en PostgreSQL
       const fallbackData = await conn`
         SELECT id, sku, nombre, tipo, precio_unitario, stock_actual, stock_minimo, created_at
         FROM inventario
@@ -235,6 +284,7 @@ export async function getInventario(): Promise<Inventario[]> {
         precio_unitario: Number(item.precio_unitario),
         stock_actual: item.stock_actual,
         stock_minimo: item.stock_minimo,
+        origen_stock: "Propio",
         created_at: item.created_at ? new Date(item.created_at).toISOString() : undefined,
       })) as Inventario[];
     } catch (fallbackError) {
@@ -242,6 +292,114 @@ export async function getInventario(): Promise<Inventario[]> {
       return [];
     }
   }
+}
+
+export async function getConfigDescuentoGremio(): Promise<number> {
+  try {
+    await ensureDatabaseSchema();
+    const [row] = await db
+      .select()
+      .from(configuracionErp)
+      .where(eq(configuracionErp.clave, CONFIG_KEY_PERSALTUM_GREMIO_PCT))
+      .limit(1);
+    const parsed = row ? Number(row.valor) : 0;
+    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 99 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function updateConfigDescuentoGremio(params: {
+  descuentoPct: number;
+  recalcularExistentes: boolean;
+}): Promise<{
+  success: boolean;
+  descuentoPct?: number;
+  actualizadosCount?: number;
+  error?: string;
+}> {
+  try {
+    await ensureDatabaseSchema();
+    const pct = Math.max(0, Math.min(99, Number(params.descuentoPct) || 0));
+
+    let actualizadosCount = 0;
+    await db.transaction(async (tx) => {
+      await tx
+        .insert(configuracionErp)
+        .values({
+          clave: CONFIG_KEY_PERSALTUM_GREMIO_PCT,
+          valor: pct.toFixed(2),
+          updated_at: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: configuracionErp.clave,
+          set: {
+            valor: pct.toFixed(2),
+            updated_at: new Date(),
+          },
+        });
+
+      if (params.recalcularExistentes) {
+        const provItems = await tx
+          .select()
+          .from(inventario)
+          .where(eq(inventario.origen_stock, "Proveedor"));
+
+        for (const it of provItems) {
+          const lista = Number(it.precio_proveedor_lista || 0);
+          if (lista <= 0) continue;
+          const calc = calcularPreciosProveedor({
+            precioLista: lista,
+            recargoVentaPct: Number(it.recargo_venta_pct || 0),
+            descuentoGremioPct: pct,
+          });
+          await tx
+            .update(inventario)
+            .set({
+              descuento_gremio_pct: pct.toFixed(2),
+              precio_gremio: calc.precioGremio.toFixed(2),
+            })
+            .where(eq(inventario.id, it.id));
+          actualizadosCount += 1;
+        }
+      }
+    });
+
+    await registrarAuditoria({
+      modulo: "Inventario",
+      accion: "Configurar Descuento Gremio",
+      detalle: `Estableció descuento gremio Persaltum en ${pct.toFixed(2)}%.${params.recalcularExistentes ? ` Recalculó ${actualizadosCount} ítems existentes.` : ""}`,
+    });
+
+    revalidatePath("/inventario");
+    revalidatePath("/proyectos");
+
+    return {
+      success: true,
+      descuentoPct: pct,
+      actualizadosCount,
+    };
+  } catch (error) {
+    console.error("Error al guardar descuento gremio:", error);
+    return {
+      success: false,
+      error: "No se pudo guardar el porcentaje de descuento gremio.",
+    };
+  }
+}
+
+export async function previewProductoProveedorAction(url: string): Promise<
+  | {
+      success: true;
+      urlNormalizada: string;
+      data: DatosProductoProveedorExtraidos;
+    }
+  | {
+      success: false;
+      error: string;
+    }
+> {
+  return await fetchDatosProductoProveedor(url);
 }
 
 export async function createItemInventario(
@@ -262,15 +420,7 @@ export async function createItemInventario(
 
     // Verificar duplicados exactos de nombre normalizado o SKU antes de insertar
     const existentesRaw = await db.select().from(inventario);
-    const existentes: Inventario[] = existentesRaw.map((row) => ({
-      ...row,
-      sku: row.sku || undefined,
-      categoria: row.categoria || null,
-      precio_unitario: Number(row.precio_unitario),
-      stock_actual: row.stock_actual ?? 0,
-      stock_minimo: row.stock_minimo ?? 0,
-      created_at: row.created_at ? row.created_at.toISOString() : undefined,
-    }));
+    const existentes: Inventario[] = existentesRaw.map(serializeInventarioRow);
 
     const analisis = analizarDuplicadosInventario(nombreLimpio, skuLimpio, existentes);
 
@@ -292,21 +442,85 @@ export async function createItemInventario(
       };
     }
 
+    const origenStock: OrigenStock =
+      item.origen_stock === "Proveedor" && item.tipo !== "Servicio"
+        ? "Proveedor"
+        : "Propio";
+
+    let proveedorUrlLimpia: string | null = null;
+    if (origenStock === "Proveedor" && item.proveedor_url?.trim()) {
+      const checkUrl = validarUrlProveedor(item.proveedor_url);
+      if (!checkUrl.ok) {
+        return {
+          success: false,
+          code: "VALIDATION_ERROR",
+          error: checkUrl.error,
+        };
+      }
+      proveedorUrlLimpia = checkUrl.url;
+    }
+
+    const precioListaProv =
+      origenStock === "Proveedor" &&
+      item.precio_proveedor_lista !== null &&
+      item.precio_proveedor_lista !== undefined
+        ? Number(item.precio_proveedor_lista)
+        : null;
+    const recargoPct =
+      origenStock === "Proveedor" ? Number(item.recargo_venta_pct || 0) : 0;
+    const gremioPct =
+      origenStock === "Proveedor" ? Number(item.descuento_gremio_pct || 0) : 0;
+
+    const precioGremioCalc =
+      origenStock === "Proveedor" && precioListaProv !== null && precioListaProv > 0
+        ? calcularPreciosProveedor({
+            precioLista: precioListaProv,
+            recargoVentaPct: recargoPct,
+            descuentoGremioPct: gremioPct,
+          }).precioGremio
+        : item.precio_gremio ?? null;
+
     const [created] = await db
       .insert(inventario)
       .values({
-        ...item,
         nombre: nombreLimpio,
         sku: skuLimpio,
+        tipo: item.tipo,
         categoria: item.categoria ? item.categoria.trim() : null,
-        precio_unitario: item.precio_unitario.toString(),
+        precio_unitario: Number(item.precio_unitario || 0).toFixed(2),
+        stock_actual: origenStock === "Proveedor" || item.tipo === "Servicio" ? 0 : item.stock_actual ?? 0,
+        stock_minimo: origenStock === "Proveedor" || item.tipo === "Servicio" ? 0 : item.stock_minimo ?? 0,
+        origen_stock: origenStock,
+        proveedor_nombre:
+          origenStock === "Proveedor" ? item.proveedor_nombre || "Persaltum" : null,
+        proveedor_url: proveedorUrlLimpia,
+        precio_proveedor_lista:
+          precioListaProv !== null ? precioListaProv.toFixed(2) : null,
+        recargo_venta_pct: recargoPct.toFixed(2),
+        descuento_gremio_pct: gremioPct.toFixed(2),
+        precio_gremio:
+          precioGremioCalc !== null && precioGremioCalc !== undefined
+            ? Number(precioGremioCalc).toFixed(2)
+            : null,
+        stock_proveedor:
+          origenStock === "Proveedor" && item.stock_proveedor !== undefined
+            ? item.stock_proveedor
+            : null,
+        proveedor_disponible:
+          origenStock === "Proveedor" ? item.proveedor_disponible ?? true : true,
+        ultima_sincronizacion_at:
+          origenStock === "Proveedor" && item.ultima_sincronizacion_at
+            ? new Date(item.ultima_sincronizacion_at)
+            : origenStock === "Proveedor" && precioListaProv !== null
+            ? new Date()
+            : null,
       } as any)
       .returning();
 
     await registrarAuditoria({
       modulo: "Inventario",
       accion: "Crear Ítem",
-      detalle: `Registró "${created.nombre}" (${created.tipo}) con precio unitario $${created.precio_unitario} ARS.`,
+      detalle: `Registró "${created.nombre}" (${created.tipo}${origenStock === "Proveedor" ? " • Proveedor Persaltum" : ""}) con precio unitario $${created.precio_unitario} ARS.`,
     });
 
     revalidatePath("/inventario");
@@ -314,13 +528,7 @@ export async function createItemInventario(
 
     return {
       success: true,
-      item: {
-        ...created,
-        sku: created.sku || undefined,
-        categoria: created.categoria || null,
-        precio_unitario: Number(created.precio_unitario),
-        created_at: created.created_at ? created.created_at.toISOString() : undefined,
-      } as Inventario,
+      item: serializeInventarioRow(created),
     };
   } catch (error: any) {
     console.error("Error al crear item de inventario:", error);
@@ -359,15 +567,7 @@ export async function updateItemInventario(
         };
       }
 
-      const existentes: Inventario[] = existentesRaw.map((row) => ({
-        ...row,
-        sku: row.sku || undefined,
-        categoria: row.categoria || null,
-        precio_unitario: Number(row.precio_unitario),
-        stock_actual: row.stock_actual ?? 0,
-        stock_minimo: row.stock_minimo ?? 0,
-        created_at: row.created_at ? row.created_at.toISOString() : undefined,
-      }));
+      const existentes: Inventario[] = existentesRaw.map(serializeInventarioRow);
 
       const nombreEvaluar = item.nombre !== undefined ? item.nombre.trim() : actual.nombre;
       const skuEvaluar =
@@ -407,10 +607,60 @@ export async function updateItemInventario(
       valuesToUpdate.sku = item.sku?.trim() ? item.sku.trim() : null;
     }
     if (item.precio_unitario !== undefined) {
-      valuesToUpdate.precio_unitario = item.precio_unitario.toString();
+      valuesToUpdate.precio_unitario = Number(item.precio_unitario).toFixed(2);
     }
     if (item.categoria !== undefined) {
       valuesToUpdate.categoria = item.categoria ? item.categoria.trim() : null;
+    }
+    if (item.origen_stock !== undefined) {
+      valuesToUpdate.origen_stock =
+        item.origen_stock === "Proveedor" && item.tipo !== "Servicio"
+          ? "Proveedor"
+          : "Propio";
+    }
+    if (item.proveedor_url !== undefined) {
+      if (item.proveedor_url && item.proveedor_url.trim()) {
+        const checkUrl = validarUrlProveedor(item.proveedor_url);
+        if (!checkUrl.ok) {
+          return {
+            success: false,
+            code: "VALIDATION_ERROR",
+            error: checkUrl.error,
+          };
+        }
+        valuesToUpdate.proveedor_url = checkUrl.url;
+      } else {
+        valuesToUpdate.proveedor_url = null;
+      }
+    }
+    if (item.precio_proveedor_lista !== undefined) {
+      valuesToUpdate.precio_proveedor_lista =
+        item.precio_proveedor_lista !== null
+          ? Number(item.precio_proveedor_lista).toFixed(2)
+          : null;
+    }
+    if (item.recargo_venta_pct !== undefined) {
+      valuesToUpdate.recargo_venta_pct =
+        item.recargo_venta_pct !== null
+          ? Number(item.recargo_venta_pct).toFixed(2)
+          : "0.00";
+    }
+    if (item.descuento_gremio_pct !== undefined) {
+      valuesToUpdate.descuento_gremio_pct =
+        item.descuento_gremio_pct !== null
+          ? Number(item.descuento_gremio_pct).toFixed(2)
+          : "0.00";
+    }
+    if (item.precio_gremio !== undefined) {
+      valuesToUpdate.precio_gremio =
+        item.precio_gremio !== null
+          ? Number(item.precio_gremio).toFixed(2)
+          : null;
+    }
+    if (item.ultima_sincronizacion_at !== undefined) {
+      valuesToUpdate.ultima_sincronizacion_at = item.ultima_sincronizacion_at
+        ? new Date(item.ultima_sincronizacion_at)
+        : null;
     }
 
     const [updated] = await db
@@ -427,9 +677,10 @@ export async function updateItemInventario(
       revalidatePath("/");
     }
 
-    // Si el stock físico cayó por debajo del mínimo, disparar alerta Web Push a Administradores
+    // Si el stock físico propio cayó por debajo del mínimo, disparar alerta Web Push a Administradores
     if (
       updated.tipo !== "Servicio" &&
+      updated.origen_stock !== "Proveedor" &&
       item.stock_actual !== undefined &&
       (updated.stock_actual ?? 0) <= (updated.stock_minimo ?? 0)
     ) {
@@ -444,20 +695,14 @@ export async function updateItemInventario(
     await registrarAuditoria({
       modulo: "Inventario",
       accion: "Actualizar Ítem",
-      detalle: `Actualizó "${updated.nombre}" — Precio: $${updated.precio_unitario} ARS, Stock: ${updated.stock_actual ?? 0}.`,
+      detalle: `Actualizó "${updated.nombre}" — Precio: $${updated.precio_unitario} ARS${updated.origen_stock === "Proveedor" ? " (Proveedor)" : `, Stock: ${updated.stock_actual ?? 0}`}.`,
     });
 
     revalidatePath("/inventario");
 
     return {
       success: true,
-      item: {
-        ...updated,
-        sku: updated.sku || undefined,
-        categoria: updated.categoria || null,
-        precio_unitario: Number(updated.precio_unitario),
-        created_at: updated.created_at ? updated.created_at.toISOString() : undefined,
-      } as Inventario,
+      item: serializeInventarioRow(updated),
     };
   } catch (error: any) {
     console.error("Error al actualizar item de inventario:", error);
@@ -706,6 +951,9 @@ export async function ajustarStockInventario(id: string, delta: number) {
     if (item.tipo === "Servicio") {
       throw new Error("Los ítems de tipo Servicio no gestionan stock físico");
     }
+    if (item.origen_stock === "Proveedor") {
+      throw new Error("Los ítems Bajo Pedido gestionan su stock desde la web del proveedor");
+    }
 
     const stockActual = item.stock_actual ?? 0;
     const nuevoStock = Math.max(0, stockActual + delta);
@@ -736,6 +984,228 @@ export async function ajustarStockInventario(id: string, delta: number) {
   } catch (error: any) {
     console.error("Error al ajustar stock:", error);
     throw new Error(error.message || "Error al ajustar stock");
+  }
+}
+
+async function sincronizarFilaProveedorEnDb(
+  itemRow: typeof inventario.$inferSelect
+): Promise<{
+  ok: true;
+  updated: Inventario;
+  precioAnterior: number;
+  precioNuevo: number;
+  cambioPrecio: boolean;
+  cambioStock: boolean;
+} | { ok: false; error: string }> {
+  if (!itemRow.proveedor_url) {
+    return {
+      ok: false,
+      error: `"${itemRow.nombre}" no tiene un enlace de proveedor configurado.`,
+    };
+  }
+
+  const fetched = await fetchDatosProductoProveedor(itemRow.proveedor_url);
+  if (!fetched.success) {
+    return { ok: false, error: fetched.error };
+  }
+
+  const recargoPct = Number(itemRow.recargo_venta_pct || 0);
+  const gremioPct = Number(itemRow.descuento_gremio_pct || 0);
+  const calc = calcularPreciosProveedor({
+    precioLista: fetched.data.precioLista,
+    recargoVentaPct: recargoPct,
+    descuentoGremioPct: gremioPct,
+  });
+
+  const precioAnterior = Number(itemRow.precio_unitario || 0);
+  const precioNuevo = calc.precioVentaCliente;
+  const stockAnterior = itemRow.stock_proveedor;
+  const stockNuevo = fetched.data.stock;
+
+  const updatedRow = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(inventario)
+      .set({
+        proveedor_url: fetched.urlNormalizada,
+        precio_proveedor_lista: calc.precioLista.toFixed(2),
+        precio_gremio: calc.precioGremio.toFixed(2),
+        precio_unitario: precioNuevo.toFixed(2),
+        stock_proveedor: stockNuevo,
+        proveedor_disponible: fetched.data.disponible,
+        ultima_sincronizacion_at: new Date(),
+      })
+      .where(eq(inventario.id, itemRow.id))
+      .returning();
+
+    if (precioNuevo !== precioAnterior) {
+      await syncPreciosProyectosPendientesWithExecutor(
+        tx,
+        itemRow.id,
+        precioNuevo.toFixed(2)
+      );
+    }
+
+    return row;
+  });
+
+  return {
+    ok: true,
+    updated: serializeInventarioRow(updatedRow),
+    precioAnterior,
+    precioNuevo,
+    cambioPrecio: Math.abs(precioNuevo - precioAnterior) >= 0.01,
+    cambioStock: stockAnterior !== stockNuevo,
+  };
+}
+
+export async function sincronizarItemProveedorAction(id: string): Promise<{
+  success: boolean;
+  item?: Inventario;
+  precioAnterior?: number;
+  precioNuevo?: number;
+  cambioPrecio?: boolean;
+  error?: string;
+}> {
+  try {
+    await ensureDatabaseSchema();
+    const [itemRow] = await db
+      .select()
+      .from(inventario)
+      .where(eq(inventario.id, id))
+      .limit(1);
+
+    if (!itemRow) {
+      return { success: false, error: "Ítem no encontrado en el catálogo." };
+    }
+
+    const res = await sincronizarFilaProveedorEnDb(itemRow);
+    if (!res.ok) {
+      return { success: false, error: res.error };
+    }
+
+    if (res.cambioPrecio || res.cambioStock) {
+      await registrarAuditoria({
+        modulo: "Inventario",
+        accion: "Sincronizar Proveedor",
+        detalle: `Sincronizó "${itemRow.nombre}" desde Persaltum: $${res.precioAnterior} -> $${res.precioNuevo} ARS (Stock proveedor: ${res.updated.stock_proveedor ?? "N/D"}).`,
+      });
+    }
+
+    revalidatePath("/inventario");
+    revalidatePath("/proyectos");
+    revalidatePath("/");
+
+    return {
+      success: true,
+      item: res.updated,
+      precioAnterior: res.precioAnterior,
+      precioNuevo: res.precioNuevo,
+      cambioPrecio: res.cambioPrecio,
+    };
+  } catch (error) {
+    console.error("Error al sincronizar producto con proveedor:", error);
+    return {
+      success: false,
+      error: "No se pudo sincronizar este producto con la web del proveedor.",
+    };
+  }
+}
+
+export async function sincronizarTodosProveedoresAction(
+  proyectoId?: string
+): Promise<{
+  success: boolean;
+  total: number;
+  actualizados: number;
+  sinCambios: number;
+  errores: number;
+  error?: string;
+}> {
+  try {
+    await ensureDatabaseSchema();
+
+    let itemsObjetivo: Array<typeof inventario.$inferSelect> = [];
+    if (proyectoId) {
+      const itemsProj = await db.query.itemsProyecto.findMany({
+        where: eq(itemsProyecto.proyecto_id, proyectoId),
+        with: { inventario: true },
+      });
+      const seenIds = new Set<string>();
+      for (const ip of itemsProj) {
+        if (
+          ip.inventario &&
+          ip.inventario.origen_stock === "Proveedor" &&
+          ip.inventario.proveedor_url &&
+          !seenIds.has(ip.inventario.id)
+        ) {
+          seenIds.add(ip.inventario.id);
+          itemsObjetivo.push(ip.inventario);
+        }
+      }
+    } else {
+      itemsObjetivo = await db
+        .select()
+        .from(inventario)
+        .where(
+          and(
+            eq(inventario.origen_stock, "Proveedor"),
+            isNotNull(inventario.proveedor_url)
+          )
+        );
+    }
+
+    let actualizados = 0;
+    let sinCambios = 0;
+    let errores = 0;
+
+    // Procesar en lotes de a 4 para no saturar el servidor del proveedor
+    const BATCH_SIZE = 4;
+    for (let i = 0; i < itemsObjetivo.length; i += BATCH_SIZE) {
+      const batch = itemsObjetivo.slice(i, i + BATCH_SIZE);
+      const results = await Promise.all(
+        batch.map((row) => sincronizarFilaProveedorEnDb(row))
+      );
+      for (const r of results) {
+        if (!r.ok) {
+          errores += 1;
+        } else if (r.cambioPrecio || r.cambioStock) {
+          actualizados += 1;
+        } else {
+          sinCambios += 1;
+        }
+      }
+    }
+
+    if (itemsObjetivo.length > 0) {
+      await registrarAuditoria({
+        modulo: "Inventario",
+        accion: "Sincronización Masiva Proveedor",
+        detalle: `Sincronizó ${itemsObjetivo.length} ítems de Persaltum (${actualizados} actualizados, ${sinCambios} sin cambios, ${errores} errores).`,
+      });
+    }
+
+    revalidatePath("/inventario");
+    revalidatePath("/proyectos");
+    if (proyectoId) revalidatePath(`/proyectos/${proyectoId}`);
+    revalidatePath("/");
+
+    return {
+      success: true,
+      total: itemsObjetivo.length,
+      actualizados,
+      sinCambios,
+      errores,
+    };
+  } catch (error) {
+    console.error("Error en sincronización masiva de proveedor:", error);
+    return {
+      success: false,
+      total: 0,
+      actualizados: 0,
+      sinCambios: 0,
+      errores: 0,
+      error: "Ocurrió un error al sincronizar los productos con Persaltum.",
+    };
   }
 }
 

@@ -151,6 +151,29 @@ export async function getProyectoById(id: string) {
         ? {
             ...item.inventario,
             precio_unitario: Number(item.inventario.precio_unitario),
+            precio_proveedor_lista:
+              item.inventario.precio_proveedor_lista !== null &&
+              item.inventario.precio_proveedor_lista !== undefined
+                ? Number(item.inventario.precio_proveedor_lista)
+                : null,
+            recargo_venta_pct:
+              item.inventario.recargo_venta_pct !== null &&
+              item.inventario.recargo_venta_pct !== undefined
+                ? Number(item.inventario.recargo_venta_pct)
+                : 0,
+            descuento_gremio_pct:
+              item.inventario.descuento_gremio_pct !== null &&
+              item.inventario.descuento_gremio_pct !== undefined
+                ? Number(item.inventario.descuento_gremio_pct)
+                : 0,
+            precio_gremio:
+              item.inventario.precio_gremio !== null &&
+              item.inventario.precio_gremio !== undefined
+                ? Number(item.inventario.precio_gremio)
+                : null,
+            ultima_sincronizacion_at: item.inventario.ultima_sincronizacion_at
+              ? item.inventario.ultima_sincronizacion_at.toISOString()
+              : null,
             created_at: item.inventario.created_at
               ? item.inventario.created_at.toISOString()
               : undefined,
@@ -279,7 +302,13 @@ export async function updateEstadoProyecto(id: string, estado: EstadoProyecto) {
       });
 
       for (const item of items) {
-        if (!item.inventario || item.inventario.tipo === "Servicio") continue;
+        if (
+          !item.inventario ||
+          item.inventario.tipo === "Servicio" ||
+          item.inventario.origen_stock === "Proveedor"
+        ) {
+          continue;
+        }
 
         const cantidadRestaurar =
           item.cantidad_real !== null
@@ -474,7 +503,11 @@ export async function cerrarProyectoConLiquidacion(data: {
       });
 
       for (const item of items) {
-        if (!item.inventario || item.inventario.tipo === "Servicio") {
+        if (
+          !item.inventario ||
+          item.inventario.tipo === "Servicio" ||
+          item.inventario.origen_stock === "Proveedor"
+        ) {
           continue;
         }
 

@@ -1,4 +1,8 @@
-import { getInventario, getCategorias } from "@/app/actions/inventario";
+import {
+  getInventario,
+  getCategorias,
+  getConfigDescuentoGremio,
+} from "@/app/actions/inventario";
 import { InventarioFormModal } from "@/components/inventario/InventarioFormModal";
 import { GestionarCategoriasModal } from "@/components/inventario/GestionarCategoriasModal";
 import { InventarioTable } from "@/components/inventario/InventarioTable";
@@ -14,9 +18,10 @@ export const metadata: Metadata = {
 };
 
 export default async function InventarioPage() {
-  const [inventario, categorias] = await Promise.all([
+  const [inventario, categorias, descuentoGremioDefault] = await Promise.all([
     getInventario(),
     getCategorias(),
+    getConfigDescuentoGremio(),
   ]);
 
   return (
@@ -28,7 +33,7 @@ export default async function InventarioPage() {
             Inventario y Catálogo IT
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 mt-1 transition-colors">
-            Control de stock físico en depósito, consumibles de conectividad y servicios.
+            Control de stock físico en depósito, equipos bajo pedido (Persaltum) y servicios.
           </p>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-2.5 w-full sm:w-auto">
@@ -36,11 +41,16 @@ export default async function InventarioPage() {
           <InventarioFormModal
             categorias={categorias}
             inventarioExistente={inventario}
+            defaultDescuentoGremioPct={descuentoGremioDefault}
           />
         </div>
       </div>
 
-      <InventarioTable inventario={inventario as any} categorias={categorias} />
+      <InventarioTable
+        inventario={inventario}
+        categorias={categorias}
+        defaultDescuentoGremioPct={descuentoGremioDefault}
+      />
     </div>
   );
 }

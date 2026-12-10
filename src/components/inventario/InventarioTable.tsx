@@ -3,14 +3,19 @@
 import { useState, useMemo } from "react";
 import { InventarioFormModal } from "./InventarioFormModal";
 import { DeleteInventarioButton } from "./DeleteInventarioButton";
-import { ajustarStockInventario } from "@/app/actions/inventario";
+import { ConfigurarGremioModal } from "./ConfigurarGremioModal";
+import {
+  ajustarStockInventario,
+  sincronizarItemProveedorAction,
+  sincronizarTodosProveedoresAction,
+} from "@/app/actions/inventario";
+import { useRouter } from "next/navigation";
 import {
   Search,
   X,
   RotateCcw,
   AlertTriangle,
   FilterX,
-  SlidersHorizontal,
   FolderTree,
   Cpu,
   Boxes,
@@ -21,28 +26,18 @@ import {
   Minus,
   Loader2,
   PackageCheck,
-  CheckCircle2,
   Layers,
-  ArrowUpDown,
+  Globe,
+  RefreshCw,
+  ExternalLink,
 } from "lucide-react";
 import { TipoItem, CategoriaInventario, Inventario } from "@/types/database";
 import { detectarIdsPosiblesDuplicadosEnCatalogo } from "@/utils/inventarioDuplicados";
 
-interface InventarioItem {
-  id: string;
-  sku?: string | null;
-  nombre: string;
-  tipo: TipoItem;
-  categoria?: string | null;
-  precio_unitario: number;
-  stock_actual?: number | null;
-  stock_minimo?: number | null;
-  created_at?: string;
-}
-
 interface Props {
-  inventario: InventarioItem[];
+  inventario: Inventario[];
   categorias?: CategoriaInventario[];
+  defaultDescuentoGremioPct?: number;
 }
 
 const getBadgeStyles = (tipo: TipoItem) => {
@@ -78,7 +73,12 @@ const getBadgeStyles = (tipo: TipoItem) => {
   }
 };
 
-export function InventarioTable({ inventario, categorias = [] }: Props) {
+export function InventarioTable({
+  inventario,
+  categorias = [],
+  defaultDescuentoGremioPct = 0,
+}: Props) {
+  const router = useRouter();
   const [searchTerm, setSearchTerm] = useState("");
   const [filtroRapido, setFiltroRapido] = useState<string>("todos");
   const [categoriaFiltro, setCategoriaFiltro] = useState<string>("todos");
@@ -87,6 +87,14 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
   // Estado optimista para ajuste rápido de stock
   const [stockOverrides, setStockOverrides] = useState<Record<string, number>>({});
   const [updatingStockId, setUpdatingStockId] = useState<string | null>(null);
+
+  // Estado de sincronización con Persaltum
+  const [syncingItemId, setSyncingItemId] = useState<string | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   // Lista de categorías únicas
   const categoriasDisponibles = useMemo(() => {
@@ -108,18 +116,78 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
   const stats = useMemo(() => {
     const total = inventario.length;
     const criticos = inventario.filter((i) => {
-      if (i.tipo === "Servicio") return false;
+      if (i.tipo === "Servicio" || i.origen_stock === "Proveedor") return false;
       const actual = stockOverrides[i.id] ?? i.stock_actual ?? 0;
       const minimo = i.stock_minimo ?? 0;
       return actual <= minimo;
     }).length;
+    const proveedores = inventario.filter(
+      (i) => i.origen_stock === "Proveedor"
+    ).length;
     const fisicos = inventario.filter(
       (i) => i.tipo === "Fijo" || i.tipo === "Consumible"
     ).length;
     const servicios = inventario.filter((i) => i.tipo === "Servicio").length;
 
-    return { total, criticos, fisicos, servicios };
+    return { total, criticos, proveedores, fisicos, servicios };
   }, [inventario, stockOverrides]);
+
+  const handleSincronizarUno = async (item: Inventario) => {
+    if (syncingItemId || syncingAll) return;
+    setSyncingItemId(item.id);
+    setSyncNotice(null);
+    try {
+      const res = await sincronizarItemProveedorAction(item.id);
+      if (!res.success) {
+        setSyncNotice({ ok: false, text: res.error || "No se pudo sincronizar." });
+        return;
+      }
+      setSyncNotice({
+        ok: true,
+        text: res.cambioPrecio
+          ? `"${item.nombre}" actualizado: $${Number(res.precioAnterior).toLocaleString("es-AR")} -> $${Number(res.precioNuevo).toLocaleString("es-AR")}`
+          : `"${item.nombre}" verificado (sin cambios de precio).`,
+      });
+      router.refresh();
+    } catch {
+      setSyncNotice({
+        ok: false,
+        text: "Error al conectar con el servidor de Persaltum.",
+      });
+    } finally {
+      setSyncingItemId(null);
+    }
+  };
+
+  const handleSincronizarTodos = async () => {
+    if (syncingAll || syncingItemId) return;
+    setSyncingAll(true);
+    setSyncNotice(null);
+    try {
+      const res = await sincronizarTodosProveedoresAction();
+      if (!res.success) {
+        setSyncNotice({
+          ok: false,
+          text: res.error || "No se pudo completar la sincronización.",
+        });
+        return;
+      }
+      setSyncNotice({
+        ok: res.errores === 0,
+        text: `Persaltum sincronizado (${res.total} ítems): ${res.actualizados} actualizados, ${res.sinCambios} sin cambios${
+          res.errores > 0 ? `, ${res.errores} con error` : ""
+        }.`,
+      });
+      router.refresh();
+    } catch {
+      setSyncNotice({
+        ok: false,
+        text: "Ocurrió un error en la sincronización masiva.",
+      });
+    } finally {
+      setSyncingAll(false);
+    }
+  };
 
   const hasActiveFilters =
     searchTerm !== "" || filtroRapido !== "todos" || categoriaFiltro !== "todos";
@@ -165,7 +233,10 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
     return inventario.filter((item) => {
       const actualStock = stockOverrides[item.id] ?? item.stock_actual ?? 0;
       const minimoStock = item.stock_minimo ?? 0;
-      const isCritical = item.tipo !== "Servicio" && actualStock <= minimoStock;
+      const isCritical =
+        item.tipo !== "Servicio" &&
+        item.origen_stock !== "Proveedor" &&
+        actualStock <= minimoStock;
 
       // 1. Filtro texto de búsqueda
       if (searchTerm.trim() !== "") {
@@ -182,6 +253,8 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
       // 2. Filtro rápido de pills
       if (filtroRapido === "critico") {
         if (!isCritical) return false;
+      } else if (filtroRapido === "proveedor") {
+        if (item.origen_stock !== "Proveedor") return false;
       } else if (filtroRapido === "duplicados") {
         if (!idsPosiblesDuplicados.has(item.id)) return false;
       } else if (filtroRapido === "Fijo") {
@@ -370,6 +443,23 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
             ⚠️ Stock Crítico ({stats.criticos})
           </button>
 
+          {stats.proveedores > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setFiltroRapido(filtroRapido === "proveedor" ? "todos" : "proveedor")
+              }
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all shrink-0 flex items-center gap-1.5 ${
+                filtroRapido === "proveedor"
+                  ? "bg-violet-600 text-white shadow-sm shadow-violet-600/30"
+                  : "bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 border border-violet-500/25"
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Bajo Pedido ({stats.proveedores})
+            </button>
+          )}
+
           {idsPosiblesDuplicados.size > 0 && (
             <button
               type="button"
@@ -439,22 +529,64 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
           )}
         </div>
 
-        {/* Resumen de Resultados */}
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400 pt-1 border-t border-slate-100 dark:border-zinc-800/60">
-          <span>
-            Mostrando{" "}
-            <strong className="text-slate-900 dark:text-zinc-100 font-bold">
-              {filteredInventario.length}
-            </strong>{" "}
-            de {inventario.length} ítems
-          </span>
-
-          {hasActiveFilters && (
-            <span className="text-[11px] text-cyan-600 dark:text-cyan-400 font-medium">
-              Filtro activo
+        {/* Resumen de Resultados + Controles Persaltum */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400 pt-2 border-t border-slate-100 dark:border-zinc-800/60">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span>
+              Mostrando{" "}
+              <strong className="text-slate-900 dark:text-zinc-100 font-bold">
+                {filteredInventario.length}
+              </strong>{" "}
+              de {inventario.length} ítems
             </span>
-          )}
+            {hasActiveFilters && (
+              <span className="text-[11px] text-cyan-600 dark:text-cyan-400 font-medium">
+                • Filtro activo
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <ConfigurarGremioModal descuentoActualPct={defaultDescuentoGremioPct} />
+            {stats.proveedores > 0 && (
+              <button
+                type="button"
+                onClick={handleSincronizarTodos}
+                disabled={syncingAll}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white flex items-center gap-1.5 shadow-sm transition-all shrink-0 cursor-pointer"
+                title="Consultar precios y stock vigentes en persaltumsoluciones.com.ar"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${syncingAll ? "animate-spin" : ""}`}
+                />
+                <span>
+                  {syncingAll
+                    ? "Sincronizando..."
+                    : `Sincronizar Persaltum (${stats.proveedores})`}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {syncNotice && (
+          <div
+            className={`p-2.5 rounded-xl text-xs flex items-center justify-between gap-2 animate-in fade-in ${
+              syncNotice.ok
+                ? "bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
+                : "bg-rose-500/10 border border-rose-500/25 text-rose-700 dark:text-rose-300"
+            }`}
+          >
+            <span>{syncNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 3. VISTA MÓVIL: Tarjetas Táctiles Adaptativas (< md) */}
@@ -482,11 +614,13 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
             const badgeMeta = getBadgeStyles(item.tipo);
             const Icon = badgeMeta.icon;
             const isService = item.tipo === "Servicio";
+            const isProveedor = !isService && item.origen_stock === "Proveedor";
             const currentStock = stockOverrides[item.id] ?? item.stock_actual ?? 0;
             const minStock = item.stock_minimo ?? 0;
-            const isCritical = !isService && currentStock <= minStock;
-            const isZero = !isService && currentStock === 0;
+            const isCritical = !isService && !isProveedor && currentStock <= minStock;
+            const isZero = !isService && !isProveedor && currentStock === 0;
             const isUpdating = updatingStockId === item.id;
+            const isSyncingRow = syncingItemId === item.id;
             const isSkuCopied = copiedSkuId === item.id;
 
             // Porcentaje para la barra de stock
@@ -531,6 +665,12 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                             <span className="truncate">{item.categoria}</span>
                           </span>
                         )}
+                        {isProveedor && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/25">
+                            <Globe className="w-2.5 h-2.5 shrink-0" />
+                            {item.proveedor_nombre || "Persaltum"}
+                          </span>
+                        )}
                         {idsPosiblesDuplicados.has(item.id) && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
                             Posible repetido
@@ -542,18 +682,32 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
 
                   {/* Acciones de Edición y Eliminación */}
                   <div className="flex items-center gap-1 shrink-0">
+                    {isProveedor && item.proveedor_url && (
+                      <button
+                        type="button"
+                        onClick={() => handleSincronizarUno(item)}
+                        disabled={isSyncingRow || syncingAll}
+                        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center p-2 text-violet-600 dark:text-violet-400 hover:bg-violet-500/10 rounded-lg transition-colors"
+                        title="Sincronizar precio y stock con Persaltum"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 ${isSyncingRow ? "animate-spin" : ""}`}
+                        />
+                      </button>
+                    )}
                     <InventarioFormModal
-                      itemInicial={item as any}
+                      itemInicial={item}
                       isEdit={true}
                       categorias={categorias}
-                      inventarioExistente={inventario as Inventario[]}
+                      inventarioExistente={inventario}
+                      defaultDescuentoGremioPct={defaultDescuentoGremioPct}
                     />
                     <DeleteInventarioButton
                       id={item.id}
                       nombreItem={item.nombre}
                       tipoItem={item.tipo}
                       stockItem={currentStock}
-                      inventarioExistente={inventario as Inventario[]}
+                      inventarioExistente={inventario}
                     />
                   </div>
                 </div>
@@ -602,7 +756,7 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                   </div>
                 </div>
 
-                {/* Sección de Stock Físico con Barra y Stepper Rápido */}
+                {/* Sección de Stock Físico o Stock de Proveedor */}
                 {isService ? (
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-purple-500/5 border border-purple-500/15 text-xs text-purple-600 dark:text-purple-300">
                     <span className="font-semibold flex items-center gap-1.5">
@@ -610,6 +764,58 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                       Servicio sin inventario físico
                     </span>
                     <span className="text-[11px] opacity-80">Mano de obra</span>
+                  </div>
+                ) : isProveedor ? (
+                  <div className="space-y-2 p-2.5 rounded-xl bg-violet-500/[0.06] border border-violet-500/20 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-violet-700 dark:text-violet-300 flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 shrink-0" />
+                        Stock web Persaltum:
+                      </span>
+                      <span
+                        className={`font-mono font-bold ${
+                          item.proveedor_disponible === false ||
+                          item.stock_proveedor === 0
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-emerald-600 dark:text-emerald-400"
+                        }`}
+                      >
+                        {item.stock_proveedor !== null &&
+                        item.stock_proveedor !== undefined
+                          ? `${item.stock_proveedor} u.`
+                          : item.proveedor_disponible === false
+                          ? "Sin stock"
+                          : "Disponible"}
+                      </span>
+                    </div>
+                    {(item.precio_gremio || item.proveedor_url) && (
+                      <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-violet-500/15">
+                        {item.precio_gremio ? (
+                          <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                            Gremio:{" "}
+                            {new Intl.NumberFormat("es-AR", {
+                              style: "currency",
+                              currency: "ARS",
+                            }).format(item.precio_gremio)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500 dark:text-zinc-400">
+                            Bajo pedido
+                          </span>
+                        )}
+                        {item.proveedor_url && (
+                          <a
+                            href={item.proveedor_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-violet-700 dark:text-violet-300 hover:underline"
+                          >
+                            <span>Ver en web</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-zinc-800/80">
@@ -743,11 +949,13 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                   const badgeMeta = getBadgeStyles(item.tipo);
                   const Icon = badgeMeta.icon;
                   const isService = item.tipo === "Servicio";
+                  const isProveedor = !isService && item.origen_stock === "Proveedor";
                   const currentStock = stockOverrides[item.id] ?? item.stock_actual ?? 0;
                   const minStock = item.stock_minimo ?? 0;
-                  const isCritical = !isService && currentStock <= minStock;
-                  const isZero = !isService && currentStock === 0;
+                  const isCritical = !isService && !isProveedor && currentStock <= minStock;
+                  const isZero = !isService && !isProveedor && currentStock === 0;
                   const isUpdating = updatingStockId === item.id;
+                  const isSyncingRow = syncingItemId === item.id;
                   const isSkuCopied = copiedSkuId === item.id;
 
                   return (
@@ -768,6 +976,12 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                               <span className="font-bold text-slate-900 dark:text-zinc-100">
                                 {item.nombre}
                               </span>
+                              {isProveedor && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/25">
+                                  <Globe className="w-2.5 h-2.5" />
+                                  {item.proveedor_nombre || "Persaltum"}
+                                </span>
+                              )}
                               {idsPosiblesDuplicados.has(item.id) && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
                                   Posible repetido
@@ -826,11 +1040,33 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                       </td>
 
                       {/* Precio Unitario */}
-                      <td className="px-6 py-4 font-bold text-slate-900 dark:text-zinc-100">
-                        {new Intl.NumberFormat("es-AR", {
-                          style: "currency",
-                          currency: "ARS",
-                        }).format(item.precio_unitario)}
+                      <td className="px-6 py-4">
+                        <div className="font-bold text-slate-900 dark:text-zinc-100">
+                          {new Intl.NumberFormat("es-AR", {
+                            style: "currency",
+                            currency: "ARS",
+                          }).format(item.precio_unitario)}
+                        </div>
+                        {isProveedor && (
+                          <div className="text-[10px] font-mono space-y-0.5 mt-0.5">
+                            {Number(item.recargo_venta_pct || 0) > 0 && (
+                              <span className="inline-block px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-300">
+                                +{item.recargo_venta_pct}% s/ web
+                              </span>
+                            )}
+                            {item.precio_gremio !== null &&
+                              item.precio_gremio !== undefined &&
+                              Number(item.descuento_gremio_pct || 0) > 0 && (
+                                <span className="block text-emerald-700 dark:text-emerald-400">
+                                  Gremio:{" "}
+                                  {new Intl.NumberFormat("es-AR", {
+                                    style: "currency",
+                                    currency: "ARS",
+                                  }).format(item.precio_gremio)}
+                                </span>
+                              )}
+                          </div>
+                        )}
                       </td>
 
                       {/* Nivel de Stock y Stepper */}
@@ -839,6 +1075,44 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                           <span className="text-xs text-slate-400 dark:text-zinc-500 italic">
                             Intangible (Servicio)
                           </span>
+                        ) : isProveedor ? (
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`text-xs font-bold font-mono ${
+                                  item.proveedor_disponible === false ||
+                                  item.stock_proveedor === 0
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : "text-emerald-600 dark:text-emerald-400"
+                                }`}
+                              >
+                                {item.stock_proveedor !== null &&
+                                item.stock_proveedor !== undefined
+                                  ? `${item.stock_proveedor} u. web`
+                                  : item.proveedor_disponible === false
+                                  ? "Sin stock"
+                                  : "Disponible"}
+                              </span>
+                              {item.proveedor_url && (
+                                <a
+                                  href={item.proveedor_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-violet-600 dark:text-violet-400 hover:text-violet-500"
+                                  title="Abrir producto en Persaltum"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-slate-400 dark:text-zinc-500 block">
+                              {item.ultima_sincronizacion_at
+                                ? `Sync: ${new Date(
+                                    item.ultima_sincronizacion_at
+                                  ).toLocaleDateString("es-AR")}`
+                                : "Bajo pedido"}
+                            </span>
+                          </div>
                         ) : (
                           <div className="flex items-center gap-3">
                             <div className="space-y-1 min-w-[100px]">
@@ -895,18 +1169,32 @@ export function InventarioTable({ inventario, categorias = [] }: Props) {
                       {/* Acciones */}
                       <td className="px-6 py-4 text-right">
                         <div className="flex justify-end items-center gap-1">
+                          {isProveedor && item.proveedor_url && (
+                            <button
+                              type="button"
+                              onClick={() => handleSincronizarUno(item)}
+                              disabled={isSyncingRow || syncingAll}
+                              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center p-2 text-violet-600 dark:text-violet-400 hover:bg-violet-500/10 rounded-lg transition-colors cursor-pointer"
+                              title="Sincronizar precio y stock con Persaltum"
+                            >
+                              <RefreshCw
+                                className={`w-4 h-4 ${isSyncingRow ? "animate-spin" : ""}`}
+                              />
+                            </button>
+                          )}
                           <InventarioFormModal
-                            itemInicial={item as any}
+                            itemInicial={item}
                             isEdit={true}
                             categorias={categorias}
-                            inventarioExistente={inventario as Inventario[]}
+                            inventarioExistente={inventario}
+                            defaultDescuentoGremioPct={defaultDescuentoGremioPct}
                           />
                           <DeleteInventarioButton
                             id={item.id}
                             nombreItem={item.nombre}
                             tipoItem={item.tipo}
                             stockItem={currentStock}
-                            inventarioExistente={inventario as Inventario[]}
+                            inventarioExistente={inventario}
                           />
                         </div>
                       </td>

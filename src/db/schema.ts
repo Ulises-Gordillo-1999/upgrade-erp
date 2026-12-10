@@ -107,7 +107,23 @@ export const inventario = pgTable("inventario", {
   precio_unitario: numeric("precio_unitario", { precision: 10, scale: 2 }).notNull().default("0.00"),
   stock_actual: integer("stock_actual").default(0),
   stock_minimo: integer("stock_minimo").default(0),
+  origen_stock: text("origen_stock").notNull().default("Propio"), // "Propio" | "Proveedor"
+  proveedor_nombre: text("proveedor_nombre"),
+  proveedor_url: text("proveedor_url"),
+  precio_proveedor_lista: numeric("precio_proveedor_lista", { precision: 12, scale: 2 }),
+  recargo_venta_pct: numeric("recargo_venta_pct", { precision: 5, scale: 2 }).default("0.00"),
+  descuento_gremio_pct: numeric("descuento_gremio_pct", { precision: 5, scale: 2 }).default("0.00"),
+  precio_gremio: numeric("precio_gremio", { precision: 12, scale: 2 }),
+  stock_proveedor: integer("stock_proveedor"),
+  proveedor_disponible: boolean("proveedor_disponible").default(true),
+  ultima_sincronizacion_at: timestamp("ultima_sincronizacion_at", { withTimezone: true }),
   created_at: timestamp("created_at", { withTimezone: true }).defaultNow(),
+});
+
+export const configuracionErp = pgTable("configuracion_erp", {
+  clave: text("clave").primaryKey(),
+  valor: text("valor").notNull(),
+  updated_at: timestamp("updated_at", { withTimezone: true }).defaultNow(),
 });
 
 export const proyectos = pgTable("proyectos", {

@@ -1,5 +1,6 @@
 export type CondicionIva = 'Responsable Inscripto' | 'Monotributo' | 'Consumidor Final' | 'Exento';
 export type TipoItem = 'Fijo' | 'Consumible' | 'Servicio';
+export type OrigenStock = 'Propio' | 'Proveedor';
 export type EstadoProyecto = 'Borrador_Bot' | 'Pendiente_Aprobacion_Cliente' | 'Aprobado' | 'En_Ejecucion' | 'Finalizado' | 'Cancelado';
 export type TipoDatoBoveda = string;
 export type TipoTransaccion = 'Ingreso' | 'Egreso';
@@ -38,6 +39,16 @@ export interface Inventario {
   precio_unitario: number;
   stock_actual?: number;
   stock_minimo?: number;
+  origen_stock?: OrigenStock;
+  proveedor_nombre?: string | null;
+  proveedor_url?: string | null;
+  precio_proveedor_lista?: number | null;
+  recargo_venta_pct?: number | null;
+  descuento_gremio_pct?: number | null;
+  precio_gremio?: number | null;
+  stock_proveedor?: number | null;
+  proveedor_disponible?: boolean | null;
+  ultima_sincronizacion_at?: string | null;
   created_at?: string;
 }
 

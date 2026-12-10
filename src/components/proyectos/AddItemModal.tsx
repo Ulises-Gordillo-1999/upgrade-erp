@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useMemo } from "react";
 import { createPortal } from "react-dom";
 import {
   X,
@@ -13,10 +13,11 @@ import {
   Search,
   CheckCircle2,
   FolderTree,
-  Filter,
+  Globe,
+  AlertTriangle,
 } from "lucide-react";
 import { addItemToProyecto } from "@/app/actions/proyectos";
-import { Inventario, TipoItem } from "@/types/database";
+import { Inventario } from "@/types/database";
 import { useRouter } from "next/navigation";
 
 interface Props {
@@ -26,7 +27,6 @@ interface Props {
 
 export function AddItemModal({ proyectoId, inventarioDisponible }: Props) {
   const router = useRouter();
-  const [mounted, setMounted] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState("");
@@ -36,10 +36,6 @@ export function AddItemModal({ proyectoId, inventarioDisponible }: Props) {
   const [searchTerm, setSearchTerm] = useState("");
   const [tipoFiltro, setTipoFiltro] = useState<string>("todos");
   const [categoriaFiltro, setCategoriaFiltro] = useState<string>("todos");
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const openModal = () => {
     setSelectedItemId("");
@@ -165,7 +161,7 @@ export function AddItemModal({ proyectoId, inventarioDisponible }: Props) {
         <span>Agregar Material / Servicio</span>
       </button>
 
-      {isOpen && mounted && createPortal(
+      {isOpen && typeof document !== "undefined" && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 dark:bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
           <div className="relative w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 p-5 sm:p-7 shadow-2xl backdrop-blur-xl space-y-5 animate-in zoom-in-95 duration-200 max-h-[92dvh] flex flex-col">
             {/* Header */}
@@ -281,19 +277,27 @@ export function AddItemModal({ proyectoId, inventarioDisponible }: Props) {
                   ) : (
                     itemsFiltrados.map((item) => {
                       const isSelected = selectedItemId === item.id;
-                      const isOutOfStock =
-                        item.tipo !== "Servicio" && (item.stock_actual || 0) <= 0;
+                      const isProveedor =
+                        item.tipo !== "Servicio" && item.origen_stock === "Proveedor";
+                      const isOutOfLocalStock =
+                        !isProveedor &&
+                        item.tipo !== "Servicio" &&
+                        (item.stock_actual || 0) <= 0;
+                      const isProveedorSinStock =
+                        isProveedor &&
+                        (item.proveedor_disponible === false ||
+                          item.stock_proveedor === 0);
 
                       return (
                         <button
                           key={item.id}
                           type="button"
-                          disabled={isOutOfStock}
+                          disabled={isOutOfLocalStock}
                           onClick={() => setSelectedItemId(item.id)}
                           className={`w-full text-left p-2.5 rounded-lg transition-all flex items-center justify-between gap-3 text-xs ${
                             isSelected
                               ? "bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-500/50 shadow-xs"
-                              : isOutOfStock
+                              : isOutOfLocalStock
                               ? "opacity-40 cursor-not-allowed bg-slate-100/50 dark:bg-zinc-900/30"
                               : "hover:bg-white dark:hover:bg-zinc-800/60"
                           }`}
@@ -323,6 +327,13 @@ export function AddItemModal({ proyectoId, inventarioDisponible }: Props) {
                                 {item.tipo}
                               </span>
 
+                              {isProveedor && (
+                                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/25 font-semibold">
+                                  <Globe className="w-2.5 h-2.5" />
+                                  Bajo pedido
+                                </span>
+                              )}
+
                               {item.categoria && (
                                 <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 border border-slate-200 dark:border-zinc-700/60">
                                   <FolderTree className="w-2.5 h-2.5 text-cyan-600 dark:text-cyan-400" />
@@ -330,16 +341,33 @@ export function AddItemModal({ proyectoId, inventarioDisponible }: Props) {
                                 </span>
                               )}
 
-                              {item.tipo !== "Servicio" && (
+                              {isProveedor ? (
                                 <span
-                                  className={`text-[10px] ${
-                                    (item.stock_actual || 0) <= 0
-                                      ? "text-rose-600 font-semibold"
-                                      : "text-slate-500 dark:text-zinc-400"
+                                  className={`text-[10px] font-semibold ${
+                                    isProveedorSinStock
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : "text-emerald-600 dark:text-emerald-400"
                                   }`}
                                 >
-                                  Stock: {item.stock_actual ?? 0} u.
+                                  {item.stock_proveedor !== null &&
+                                  item.stock_proveedor !== undefined
+                                    ? `Persaltum: ${item.stock_proveedor} u.`
+                                    : isProveedorSinStock
+                                    ? "Sin stock web"
+                                    : "Persaltum: Disp."}
                                 </span>
+                              ) : (
+                                item.tipo !== "Servicio" && (
+                                  <span
+                                    className={`text-[10px] ${
+                                      (item.stock_actual || 0) <= 0
+                                        ? "text-rose-600 font-semibold"
+                                        : "text-slate-500 dark:text-zinc-400"
+                                    }`}
+                                  >
+                                    Stock: {item.stock_actual ?? 0} u.
+                                  </span>
+                                )
                               )}
                             </div>
                           </div>
@@ -352,9 +380,14 @@ export function AddItemModal({ proyectoId, inventarioDisponible }: Props) {
                                   currency: "ARS",
                                 }).format(Number(item.precio_unitario))}
                               </div>
-                              {isOutOfStock && (
+                              {isOutOfLocalStock && (
                                 <span className="text-[10px] text-rose-500 font-semibold">
                                   Agotado
+                                </span>
+                              )}
+                              {isProveedorSinStock && (
+                                <span className="text-[10px] text-rose-500 font-semibold">
+                                  Sin stock web
                                 </span>
                               )}
                             </div>
@@ -435,6 +468,25 @@ export function AddItemModal({ proyectoId, inventarioDisponible }: Props) {
                       }).format(subtotalEstimado)}
                     </span>
                   </div>
+
+                  {selectedItemData.origen_stock === "Proveedor" && (
+                    <div
+                      className={`flex items-start gap-2 pt-1 border-t border-cyan-500/20 text-[11px] ${
+                        selectedItemData.proveedor_disponible === false ||
+                        selectedItemData.stock_proveedor === 0
+                          ? "text-rose-600 dark:text-rose-400 font-medium"
+                          : "text-violet-700 dark:text-violet-300"
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        {selectedItemData.proveedor_disponible === false ||
+                        selectedItemData.stock_proveedor === 0
+                          ? "Atención: En la última sincronización Persaltum figuraba sin stock web para este equipo."
+                          : "Producto Bajo Pedido (Persaltum): no descuenta stock de tu depósito al cerrar la obra."}
+                      </span>
+                    </div>
+                  )}
 
                   {selectedItemData.tipo === "Consumible" && (
                     <div className="flex items-start gap-2 pt-1 border-t border-cyan-500/20 text-amber-700 dark:text-amber-300/90 text-[11px]">

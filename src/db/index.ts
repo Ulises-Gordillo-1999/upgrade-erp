@@ -31,6 +31,21 @@ export async function ensureDatabaseSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );`,
     `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS categoria TEXT;`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS origen_stock TEXT NOT NULL DEFAULT 'Propio';`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS proveedor_nombre TEXT;`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS proveedor_url TEXT;`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS precio_proveedor_lista NUMERIC(12,2);`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS recargo_venta_pct NUMERIC(5,2) DEFAULT 0.00;`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS descuento_gremio_pct NUMERIC(5,2) DEFAULT 0.00;`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS precio_gremio NUMERIC(12,2);`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS stock_proveedor INTEGER;`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS proveedor_disponible BOOLEAN DEFAULT true;`,
+    `ALTER TABLE inventario ADD COLUMN IF NOT EXISTS ultima_sincronizacion_at TIMESTAMPTZ;`,
+    `CREATE TABLE IF NOT EXISTS configuracion_erp (
+      clave TEXT PRIMARY KEY,
+      valor TEXT NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_inventario_nombre_lower_trim ON inventario (LOWER(BTRIM(nombre)));`,
     `ALTER TABLE boveda_seguridad ALTER COLUMN tipo_dato TYPE TEXT;`,
     `CREATE TABLE IF NOT EXISTS tipos_credencial_boveda (

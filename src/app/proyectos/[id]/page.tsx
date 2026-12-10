@@ -15,6 +15,7 @@ import { BovedaImageModal } from "@/components/boveda/BovedaImageModal";
 import { ExportarPDFButton } from "@/components/proyectos/ExportarPDFButton";
 import { CompartirWhatsAppModal } from "@/components/proyectos/CompartirWhatsAppModal";
 import { DeleteProyectoButton } from "@/components/proyectos/DeleteProyectoButton";
+import { SincronizarProyectoProveedoresButton } from "@/components/proyectos/SincronizarProyectoProveedoresButton";
 import {
   FolderGit2,
   ArrowLeft,
@@ -24,6 +25,9 @@ import {
   CheckCircle2,
   Info,
   Clock,
+  Globe,
+  ShoppingCart,
+  ExternalLink,
 } from "lucide-react";
 import Link from "next/link";
 import { EstadoProyecto } from "@/types/database";
@@ -71,6 +75,13 @@ export default async function ProyectoDetallePage({
     proyecto.estado === "Pendiente_Aprobacion_Cliente" ||
     proyecto.estado === "Borrador_Bot";
   const hayConsumibles = items.some((i) => i.inventario?.tipo === "Consumible");
+  const itemsProveedor = items.filter(
+    (i) => i.inventario?.origen_stock === "Proveedor"
+  );
+  const hayItemsProveedor = itemsProveedor.length > 0;
+  const requiereCompraProveedor =
+    hayItemsProveedor &&
+    (proyecto.estado === "Aprobado" || proyecto.estado === "En_Ejecucion");
 
   const totalReferenciaCuenta =
     proyecto.total_final && proyecto.total_final > 0
@@ -235,7 +246,10 @@ export default async function ProyectoDetallePage({
               Desglose de equipamiento fijo, servicios y consumibles (cable UTP, fichas, etc.).
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {isPendiente && hayItemsProveedor && (
+              <SincronizarProyectoProveedoresButton proyectoId={id} />
+            )}
             {!isLiquidado && (
               <AddItemModal proyectoId={id} inventarioDisponible={inventario} />
             )}
@@ -244,6 +258,71 @@ export default async function ProyectoDetallePage({
 
         {/* Tip explicativo */}
         <div className="space-y-2">
+          {requiereCompraProveedor && (
+            <div className="p-3.5 rounded-xl bg-violet-500/10 border border-violet-500/25 text-xs space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold text-violet-900 dark:text-violet-200 flex items-center gap-1.5">
+                  <ShoppingCart className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+                  Equipos Bajo Pedido a comprar en Persaltum ({itemsProveedor.length})
+                </span>
+                <span className="text-[11px] text-violet-700 dark:text-violet-300 font-medium">
+                  Uso interno • No descuenta stock del depósito
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {itemsProveedor.map((it) => {
+                  const cant = Number(it.cantidad_estimada || 0);
+                  const costoGremio = it.inventario?.precio_gremio
+                    ? Number(it.inventario.precio_gremio) * cant
+                    : null;
+                  const sinStockWeb =
+                    it.inventario?.proveedor_disponible === false ||
+                    it.inventario?.stock_proveedor === 0;
+
+                  return (
+                    <div
+                      key={it.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 p-2 rounded-lg bg-white/80 dark:bg-zinc-900/70 border border-violet-500/20"
+                    >
+                      <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-bold text-violet-700 dark:text-violet-300">
+                          {cant}x
+                        </span>
+                        <span className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                          {it.inventario?.nombre}
+                        </span>
+                        {sinStockWeb && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-bold">
+                            Sin stock web
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0 text-[11px]">
+                        {costoGremio !== null && (
+                          <span className="font-mono text-emerald-700 dark:text-emerald-400 font-semibold">
+                            Est. Gremio: {formatARS(costoGremio)}
+                          </span>
+                        )}
+                        {it.inventario?.proveedor_url && (
+                          <a
+                            href={it.inventario.proveedor_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-violet-700 dark:text-violet-300 hover:underline"
+                          >
+                            <Globe className="w-3 h-3" />
+                            <span>Ver en Persaltum</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {hayConsumibles && !isLiquidado && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-300/90 text-xs flex items-center gap-2.5">
               <Info className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -290,11 +369,10 @@ export default async function ProyectoDetallePage({
                 return (
                   <div
                     key={item.id}
-                    className={`p-4 rounded-2xl border transition-all space-y-3 ${
-                      esConsumible
-                        ? "border-amber-500/30 bg-amber-500/[0.03] dark:bg-amber-950/10"
-                        : "border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-sm"
-                    }`}
+                    className={`p-4 rounded-2xl border transition-all space-y-3 ${esConsumible
+                      ? "border-amber-500/30 bg-amber-500/[0.03] dark:bg-amber-950/10"
+                      : "border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-sm"
+                      }`}
                   >
                     {/* Card Header: Nombre, SKU, Tipo y Eliminar */}
                     <div className="flex items-start justify-between gap-2">
@@ -310,13 +388,12 @@ export default async function ProyectoDetallePage({
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider ${
-                            esConsumible
-                              ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20"
-                              : item.inventario?.tipo === "Servicio"
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider ${esConsumible
+                            ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20"
+                            : item.inventario?.tipo === "Servicio"
                               ? "bg-purple-500/10 text-purple-700 dark:text-purple-400 border border-purple-500/20"
                               : "bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20"
-                          }`}
+                            }`}
                         >
                           {item.inventario?.tipo}
                         </span>
@@ -419,11 +496,10 @@ export default async function ProyectoDetallePage({
                         Saldo Pendiente por Cobrar:
                       </span>
                       <span
-                        className={`font-mono ${
-                          cuentaProyecto.saldoPendienteActualARS > 0
-                            ? "text-amber-600 dark:text-amber-400"
-                            : "text-emerald-600 dark:text-emerald-400"
-                        }`}
+                        className={`font-mono ${cuentaProyecto.saldoPendienteActualARS > 0
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-emerald-600 dark:text-emerald-400"
+                          }`}
                       >
                         {formatARS(cuentaProyecto.saldoPendienteActualARS)}
                       </span>
@@ -480,11 +556,10 @@ export default async function ProyectoDetallePage({
                     return (
                       <tr
                         key={item.id}
-                        className={`transition-colors ${
-                          esConsumible
-                            ? "bg-amber-500/[0.04] dark:bg-amber-500/[0.02] hover:bg-amber-500/[0.08] dark:hover:bg-amber-500/[0.05]"
-                            : "hover:bg-slate-100/50 dark:hover:bg-zinc-800/40"
-                        }`}
+                        className={`transition-colors ${esConsumible
+                          ? "bg-amber-500/[0.04] dark:bg-amber-500/[0.02] hover:bg-amber-500/[0.08] dark:hover:bg-amber-500/[0.05]"
+                          : "hover:bg-slate-100/50 dark:hover:bg-zinc-800/40"
+                          }`}
                       >
                         <td className="px-5 py-3.5">
                           <div className="flex flex-col space-y-0.5">
@@ -501,13 +576,12 @@ export default async function ProyectoDetallePage({
 
                         <td className="px-5 py-3.5 text-center">
                           <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider ${
-                              esConsumible
-                                ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20"
-                                : item.inventario?.tipo === "Servicio"
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider ${esConsumible
+                              ? "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20"
+                              : item.inventario?.tipo === "Servicio"
                                 ? "bg-purple-500/10 text-purple-700 dark:text-purple-400 border border-purple-500/20"
                                 : "bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20"
-                            }`}
+                              }`}
                           >
                             {item.inventario?.tipo}
                           </span>
@@ -634,11 +708,10 @@ export default async function ProyectoDetallePage({
                           Saldo Pendiente por Cobrar
                         </td>
                         <td
-                          className={`px-5 py-3 text-right font-mono font-extrabold text-sm ${
-                            cuentaProyecto.saldoPendienteActualARS > 0
-                              ? "text-amber-600 dark:text-amber-400"
-                              : "text-emerald-600 dark:text-emerald-400"
-                          }`}
+                          className={`px-5 py-3 text-right font-mono font-extrabold text-sm ${cuentaProyecto.saldoPendienteActualARS > 0
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-emerald-600 dark:text-emerald-400"
+                            }`}
                         >
                           {formatARS(cuentaProyecto.saldoPendienteActualARS)}
                         </td>

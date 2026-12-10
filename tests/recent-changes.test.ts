@@ -25,6 +25,12 @@ import {
   coincideBusquedaRelacionalInventario,
   esProductoComboOKit,
 } from "../src/utils/inventarioDuplicados";
+import {
+  validarUrlProveedor,
+  calcularPreciosProveedor,
+  parsearMonedaArgentinaTexto,
+  extraerDatosProductoTiendanubeHtml,
+} from "../src/utils/proveedorPricing";
 
 const ROOT = process.cwd();
 
@@ -718,5 +724,120 @@ test("regresión v1.31.1: unificarItemInventario es atómico (db.transaction + F
     fnBody,
     /\bawait db\.(select|update|delete|insert)\b/,
     "Todas las escrituras/lecturas dentro de unificarItemInventario deben pasar por tx"
+  );
+});
+
+// ============================================================================
+// 7. PRUEBAS UNITARIAS Y REGRESIÓN: Proveedor Externo Persaltum & Gremio (v1.32.0)
+// ============================================================================
+test("proveedorPricing: validarUrlProveedor acepta dominios Persaltum y bloquea URLs externas o SSRF", () => {
+  const okMain = validarUrlProveedor(
+    "https://www.persaltumsoluciones.com.ar/productos/CS-H8C-R100-1K2WKFL-X2/"
+  );
+  assert.equal(okMain.ok, true);
+  if (okMain.ok) {
+    assert.equal(okMain.proveedorNombre, "Persaltum");
+  }
+
+  const okSub = validarUrlProveedor(
+    "gremio.persaltumsoluciones.com.ar/productos/kit-alarma/"
+  );
+  assert.equal(okSub.ok, true);
+  if (okSub.ok) {
+    assert.match(okSub.url, /^https:\/\//);
+  }
+
+  assert.equal(validarUrlProveedor("http://127.0.0.1/productos/x").ok, false);
+  assert.equal(
+    validarUrlProveedor("https://persaltum.evil.com/productos/x").ok,
+    false
+  );
+  assert.equal(
+    validarUrlProveedor("https://www.persaltumsoluciones.com.ar/").ok,
+    false
+  );
+});
+
+test("proveedorPricing: calcularPreciosProveedor aplica recargo sobre web y descuento gremio dinámicamente", () => {
+  const sinRecargo = calcularPreciosProveedor({
+    precioLista: 290578.6,
+    recargoVentaPct: 0,
+    descuentoGremioPct: 15,
+  });
+  assert.equal(sinRecargo.precioVentaCliente, 290578.6);
+  assert.equal(sinRecargo.precioGremio, 246991.81);
+  assert.equal(sinRecargo.margenGananciaARS, 43586.79);
+
+  const conRecargo10 = calcularPreciosProveedor({
+    precioLista: 290578.6,
+    recargoVentaPct: 10,
+    descuentoGremioPct: 15,
+  });
+  assert.equal(conRecargo10.precioVentaCliente, 319636.46);
+  assert.equal(conRecargo10.precioGremio, 246991.81);
+  assert.equal(conRecargo10.margenGananciaARS, 72644.65);
+});
+
+test("proveedorPricing: parsearMonedaArgentinaTexto e HTML Tiendanube extraen ficha Persaltum con stock y precio", () => {
+  assert.equal(parsearMonedaArgentinaTexto("$261.520,74"), 261520.74);
+  assert.equal(parsearMonedaArgentinaTexto("$290.578,60 ARS"), 290578.6);
+
+  const sampleHtml = `
+    <html>
+      <head>
+        <meta property="og:title" content="Combo Camara Ezviz IP Wifi Exterior H8C 2MP 4MM - X2U + 2 Memorias" />
+        <meta property="tiendanube:stock" content="13" />
+        <script type="application/ld+json">{"@type":"Product","name":"Combo Camara Ezviz IP Wifi Exterior H8C 2MP 4MM - X2U + 2 Memorias","sku":"CS-H8C-R100-1K2WKFL-X2","offers":{"price":"290578.6","availability":"https://schema.org/InStock"}}</script>
+      </head>
+      <body>
+        <h1 id="product-name" data-store="product-name-300614667">Combo Camara Ezviz IP Wifi Exterior H8C 2MP 4MM - X2U + 2 Memorias</h1>
+        <script>
+          LS.variants = [{"product_id":300614667,"price_number":290578.6,"price_with_payment_discount_short":"$261.520,74","stock":13,"sku":"CS-H8C-R100-1K2WKFL-X2","available":true}];
+        </script>
+      </body>
+    </html>
+  `;
+
+  const parsed = extraerDatosProductoTiendanubeHtml(sampleHtml);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(
+      parsed.data.nombre,
+      "Combo Camara Ezviz IP Wifi Exterior H8C 2MP 4MM - X2U + 2 Memorias"
+    );
+    assert.equal(parsed.data.sku, "CS-H8C-R100-1K2WKFL-X2");
+    assert.equal(parsed.data.precioLista, 290578.6);
+    assert.equal(parsed.data.precioTransferencia, 261520.74);
+    assert.equal(parsed.data.stock, 13);
+    assert.equal(parsed.data.disponible, true);
+  }
+
+  const outOfStockHtml = sampleHtml
+    .replace('"stock":13', '"stock":0')
+    .replace('"available":true', '"available":false')
+    .replace('content="13"', 'content="0"');
+  const parsedOut = extraerDatosProductoTiendanubeHtml(outOfStockHtml);
+  assert.equal(parsedOut.ok, true);
+  if (parsedOut.ok) {
+    assert.equal(parsedOut.data.stock, 0);
+    assert.equal(parsedOut.data.disponible, false);
+  }
+});
+
+test("regresión v1.32.0: ítems de Proveedor no disparan stock crítico local ni quedan con stock negativo al liquidar", () => {
+  const dashSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/dashboard.ts"),
+    "utf8"
+  );
+  assert.match(dashSrc, /ne\(inventario\.origen_stock,\s*"Proveedor"\)/);
+
+  const projSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/proyectos.ts"),
+    "utf8"
+  );
+  const proveedorChecks = projSrc.match(/origen_stock === "Proveedor"/g) || [];
+  assert.ok(
+    proveedorChecks.length >= 2,
+    "proyectos.ts debe omitir origen_stock === 'Proveedor' al descontar y al restaurar stock"
   );
 });
