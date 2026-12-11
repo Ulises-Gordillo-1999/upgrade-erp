@@ -835,6 +835,12 @@ test("regresión v1.32.0: ítems de Proveedor no disparan stock crítico local n
   );
   assert.match(dashSrc, /ne\(inventario\.origen_stock,\s*"Proveedor"\)/);
 
+  const notifSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/notificaciones.ts"),
+    "utf8"
+  );
+  assert.match(notifSrc, /ne\(inventario\.origen_stock,\s*"Proveedor"\)/);
+
   const projSrc = fs.readFileSync(
     path.join(ROOT, "src/app/actions/proyectos.ts"),
     "utf8"

@@ -2,7 +2,7 @@
 
 import { db, ensureDatabaseSchema } from "@/db";
 import { inventario, proyectos } from "@/db/schema";
-import { and, ne, lte, or, eq, asc, desc } from "drizzle-orm";
+import { and, ne, lte, or, eq, asc } from "drizzle-orm";
 
 import { formatFechaArgentina } from "@/utils/date";
 
@@ -34,6 +34,7 @@ export async function getNotificaciones(): Promise<ResumenNotificaciones> {
     const itemsInventario = await db.query.inventario.findMany({
       where: and(
         ne(inventario.tipo, "Servicio"),
+        ne(inventario.origen_stock, "Proveedor"),
         lte(inventario.stock_actual, inventario.stock_minimo)
       ),
       orderBy: [asc(inventario.stock_actual)],
@@ -132,7 +133,7 @@ export async function getNotificaciones(): Promise<ResumenNotificaciones> {
       totalProyectos: notificacionesProyectos.length,
       items: todas,
     };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error al obtener notificaciones:", error);
     return {
       total: 0,
