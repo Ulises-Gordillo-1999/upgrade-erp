@@ -98,16 +98,45 @@ export interface CategoriaFinanzas {
 export interface Transaccion {
   id: string; // UUID
   proyecto_id?: string; // UUID
+  reparto_id?: string | null; // UUID
   tipo: TipoTransaccion;
   categoria: CategoriaTransaccion;
   monto: number;
   moneda: Moneda;
   metodo_pago: MetodoPago;
   estado: EstadoPago;
+  es_operativo?: boolean;
   descripcion?: string;
   comprobante_url?: string | null;
   fecha_transaccion?: string;
   created_at?: string;
+}
+
+export interface RepartoTransaccionLink {
+  id: string;
+  descripcion?: string | null;
+  monto: number;
+  metodo_pago: MetodoPago;
+  comprobante_url?: string | null;
+}
+
+export interface RepartoSocios {
+  id: string;
+  fecha_reparto: string;
+  moneda: Moneda;
+  balance_caja_momento: number;
+  monto_base_repartido: number;
+  socio1_nombre: string;
+  socio1_pct: number;
+  socio1_monto: number;
+  socio2_nombre: string;
+  socio2_pct: number;
+  socio2_monto: number;
+  reserva_pct: number;
+  reserva_monto: number;
+  notas?: string | null;
+  created_at?: string;
+  transacciones?: RepartoTransaccionLink[];
 }
 
 export type Rol = 'SuperAdmin' | 'Admin' | 'Tecnico';

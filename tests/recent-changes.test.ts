@@ -31,6 +31,10 @@ import {
   parsearMonedaArgentinaTexto,
   extraerDatosProductoTiendanubeHtml,
 } from "../src/utils/proveedorPricing";
+import {
+  calcularCajaDisponibleARS,
+  calcularDistribucionSocios,
+} from "../src/utils/repartoSocios";
 
 const ROOT = process.cwd();
 
@@ -840,4 +844,101 @@ test("regresión v1.32.0: ítems de Proveedor no disparan stock crítico local n
     proveedorChecks.length >= 2,
     "proyectos.ts debe omitir origen_stock === 'Proveedor' al descontar y al restaurar stock"
   );
+});
+
+// ============================================================================
+// 8. PRUEBAS UNITARIAS Y REGRESIÓN: Reparto de Socios 40/40/20 y No Operativos (v1.33.0)
+// ============================================================================
+
+test("repartoSocios: calcula caja disponible ARS exacta (caso real Ulises) ignorando Pendiente y USDT", () => {
+  const resumen = calcularCajaDisponibleARS([
+    { tipo: "Ingreso", moneda: "ARS", estado: "Pagado", monto: 4166799.56 },
+    { tipo: "Egreso", moneda: "ARS", estado: "Pagado", monto: 1381654.45 },
+    { tipo: "Ingreso", moneda: "ARS", estado: "Pendiente", monto: 500000 },
+    { tipo: "Egreso", moneda: "ARS", estado: "Pendiente", monto: 100000 },
+    { tipo: "Ingreso", moneda: "USDT", estado: "Pagado", monto: 1000 },
+  ]);
+
+  assert.equal(resumen.ingresosCobradosARS, 4166799.56);
+  assert.equal(resumen.egresosPagadosARS, 1381654.45);
+  assert.equal(resumen.cajaDisponibleARS, 2785145.11);
+  assert.equal(resumen.porCobrarARS, 500000);
+  assert.equal(resumen.porPagarARS, 100000);
+  assert.equal(resumen.balanceNetoHistoricoARS, 3185145.11);
+
+  const dist = calcularDistribucionSocios({
+    montoBase: resumen.cajaDisponibleARS,
+    socio1Pct: 40,
+    socio2Pct: 40,
+    reservaPct: 20,
+    cajaDisponibleARS: resumen.cajaDisponibleARS,
+  });
+
+  assert.equal(dist.valido, true);
+  assert.equal(dist.socio1Monto, 1114058.04);
+  assert.equal(dist.socio2Monto, 1114058.04);
+  assert.equal(dist.reservaMonto, 557029.03);
+  assert.equal(dist.totalARetirar, 2228116.08);
+  assert.equal(dist.saldoRestanteEnCajaARS, 557029.03);
+  assert.equal(
+    Number((dist.socio1Monto + dist.socio2Monto + dist.reservaMonto).toFixed(2)),
+    2785145.11
+  );
+});
+
+test("repartoSocios: soporta porcentajes editables y valida suma 100%, negativos y montos inválidos", () => {
+  const custom = calcularDistribucionSocios({
+    montoBase: 1000000,
+    socio1Pct: 35,
+    socio2Pct: 35,
+    reservaPct: 30,
+    cajaDisponibleARS: 1500000,
+  });
+  assert.equal(custom.valido, true);
+  assert.equal(custom.socio1Monto, 350000);
+  assert.equal(custom.socio2Monto, 350000);
+  assert.equal(custom.reservaMonto, 300000);
+  assert.equal(custom.totalARetirar, 700000);
+  assert.equal(custom.saldoRestanteEnCajaARS, 800000);
+
+  const badSum = calcularDistribucionSocios({
+    montoBase: 100000,
+    socio1Pct: 40,
+    socio2Pct: 40,
+    reservaPct: 10,
+  });
+  assert.equal(badSum.valido, false);
+  assert.ok(badSum.error);
+
+  const negativePct = calcularDistribucionSocios({
+    montoBase: 100000,
+    socio1Pct: 60,
+    socio2Pct: 50,
+    reservaPct: -10,
+  });
+  assert.equal(negativePct.valido, false);
+
+  const zeroBase = calcularDistribucionSocios({
+    montoBase: 0,
+    socio1Pct: 40,
+    socio2Pct: 40,
+    reservaPct: 20,
+  });
+  assert.equal(zeroBase.valido, false);
+});
+
+test("regresión v1.33.0: dashboard excluye movimientos no operativos y reparto registra solo los 2 egresos de socios en transacción", () => {
+  const dashSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/dashboard.ts"),
+    "utf8"
+  );
+  assert.match(dashSrc, /eq\(transacciones\.es_operativo,\s*true\)/);
+
+  const finSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/finanzas.ts"),
+    "utf8"
+  );
+  assert.match(finSrc, /async function ejecutarRepartoSociosAction/);
+  assert.match(finSrc, /db\.transaction\(async \(tx\)/);
+  assert.match(finSrc, /es_operativo:\s*false/);
 });

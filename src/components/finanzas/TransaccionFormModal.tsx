@@ -76,6 +76,9 @@ export function TransaccionFormModal({
     transaccionInicial?.comprobante_url || null
   );
   const [comprobanteFile, setComprobanteFile] = useState<File | null>(null);
+  const [esOperativo, setEsOperativo] = useState<boolean>(
+    transaccionInicial?.es_operativo ?? true
+  );
 
   useEffect(() => {
     setMounted(true);
@@ -92,6 +95,7 @@ export function TransaccionFormModal({
       setErrorMsg(null);
       setComprobanteUrl(transaccionInicial?.comprobante_url || null);
       setComprobanteFile(null);
+      setEsOperativo(transaccionInicial?.es_operativo ?? true);
       getProyectos()
         .then((data) => setProyectos(data))
         .catch(console.error);
@@ -133,6 +137,7 @@ export function TransaccionFormModal({
         moneda: formData.get("moneda") as Moneda,
         metodo_pago: formData.get("metodo_pago") as MetodoPago,
         estado: formData.get("estado") as EstadoPago,
+        es_operativo: esOperativo,
         descripcion: (formData.get("descripcion") as string) || undefined,
         proyecto_id: proyectoId || undefined,
         fecha_transaccion: (formData.get("fecha_transaccion") as string) || undefined,
@@ -512,6 +517,26 @@ export function TransaccionFormModal({
                   required
                   className="w-full bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
                 />
+              </div>
+
+              {/* Indicador de movimiento operativo vs capital / retiro */}
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-950/60 border border-slate-200 dark:border-zinc-800/80">
+                <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={!esOperativo}
+                    onChange={(e) => setEsOperativo(!e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-zinc-700 text-violet-600 focus:ring-violet-500"
+                  />
+                  <span>
+                    <strong className="text-slate-900 dark:text-zinc-100">
+                      Movimiento no operativo (Patrimonio Inicial / Retiro de Socios)
+                    </strong>
+                    <span className="block text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                      Sigue contando en la Caja Real Disponible, pero no altera el resultado operativo del mes en Dashboard ni en Evolución Mensual.
+                    </span>
+                  </span>
+                </label>
               </div>
 
               {/* Comprobante de Pago / Factura (Opcional) */}

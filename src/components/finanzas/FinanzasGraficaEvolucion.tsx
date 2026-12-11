@@ -2,8 +2,6 @@
 
 import { useState, useMemo } from "react";
 import {
-  TrendingUp,
-  TrendingDown,
   Calendar,
   DollarSign,
   ArrowUpRight,
@@ -17,6 +15,7 @@ interface TransaccionParaGrafica {
   tipo: "Ingreso" | "Egreso";
   monto: number;
   moneda: "ARS" | "USDT";
+  es_operativo?: boolean;
   fecha_transaccion?: string;
   created_at?: string;
 }
@@ -28,6 +27,7 @@ interface Props {
 export function FinanzasGraficaEvolucion({ transacciones }: Props) {
   const [moneda, setMoneda] = useState<"ARS" | "USDT">("ARS");
   const [mesesAtras, setMesesAtras] = useState<6 | 12>(6);
+  const [soloOperativos, setSoloOperativos] = useState<boolean>(true);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
   // Generar lista de los últimos N meses (orden cronológico basado en hora argentina)
@@ -73,6 +73,7 @@ export function FinanzasGraficaEvolucion({ transacciones }: Props) {
     // Sumar transacciones en sus meses correspondientes
     transacciones.forEach((t) => {
       if (t.moneda !== moneda) return;
+      if (soloOperativos && t.es_operativo === false) return;
       const fStr = t.fecha_transaccion || t.created_at;
       if (!fStr) return;
 
@@ -94,7 +95,7 @@ export function FinanzasGraficaEvolucion({ transacciones }: Props) {
     });
 
     return result;
-  }, [transacciones, moneda, mesesAtras]);
+  }, [transacciones, moneda, mesesAtras, soloOperativos]);
 
   // Cálculos de resumen
   const totales = useMemo(() => {
@@ -168,8 +169,18 @@ export function FinanzasGraficaEvolucion({ transacciones }: Props) {
           </div>
         </div>
 
-        {/* Controles de Divisa y Período (50/50 en mobile, flex en desktop) */}
-        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
+        {/* Controles de Divisa, Período y Operativos */}
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-[11px] font-medium text-slate-600 dark:text-zinc-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={soloOperativos}
+              onChange={(e) => setSoloOperativos(e.target.checked)}
+              className="w-3.5 h-3.5 rounded border-slate-300 dark:border-zinc-700 text-cyan-600 focus:ring-cyan-500"
+            />
+            <span>Solo operativos (sin retiros de socios)</span>
+          </label>
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
           {/* Selector Moneda */}
           <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-xs">
             <button
@@ -220,6 +231,7 @@ export function FinanzasGraficaEvolucion({ transacciones }: Props) {
             >
               1 año
             </button>
+          </div>
           </div>
         </div>
       </div>

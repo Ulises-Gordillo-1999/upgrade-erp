@@ -1,6 +1,6 @@
 "use server";
 
-import { db } from "@/db";
+import { db, ensureDatabaseSchema } from "@/db";
 import { clientes, proyectos, inventario, transacciones } from "@/db/schema";
 import { count, ne, and, sql, gte, lte, eq, desc, asc } from "drizzle-orm";
 import { getPeriodoMesArgentina } from "@/utils/date";
@@ -74,7 +74,8 @@ export async function getDashboardData(): Promise<DashboardData> {
   const { startOfMonth, endOfMonth, mesNombre } = getPeriodoMesArgentina();
 
   try {
-    // 1. Finanzas del mes SOLO en ARS (basado en zona horaria Argentina)
+    await ensureDatabaseSchema();
+    // 1. Finanzas operativas del mes SOLO en ARS (excluye patrimonio inicial / retiros de socios no operativos)
     const txMesARS = await db
       .select({
         tipo: transacciones.tipo,
@@ -85,6 +86,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       .where(
         and(
           eq(transacciones.moneda, "ARS"),
+          eq(transacciones.es_operativo, true),
           gte(transacciones.fecha_transaccion, startOfMonth),
           lte(transacciones.fecha_transaccion, endOfMonth)
         )

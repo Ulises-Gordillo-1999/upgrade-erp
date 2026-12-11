@@ -170,15 +170,35 @@ export const categoriasFinanzas = pgTable("categorias_finanzas", {
   created_at: timestamp("created_at", { withTimezone: true }).defaultNow(),
 });
 
+export const repartosSocios = pgTable("repartos_socios", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  fecha_reparto: timestamp("fecha_reparto", { withTimezone: true }).notNull().defaultNow(),
+  moneda: monedaEnum("moneda").notNull().default("ARS"),
+  balance_caja_momento: numeric("balance_caja_momento", { precision: 12, scale: 2 }).notNull(),
+  monto_base_repartido: numeric("monto_base_repartido", { precision: 12, scale: 2 }).notNull(),
+  socio1_nombre: text("socio1_nombre").notNull(),
+  socio1_pct: numeric("socio1_pct", { precision: 5, scale: 2 }).notNull(),
+  socio1_monto: numeric("socio1_monto", { precision: 12, scale: 2 }).notNull(),
+  socio2_nombre: text("socio2_nombre").notNull(),
+  socio2_pct: numeric("socio2_pct", { precision: 5, scale: 2 }).notNull(),
+  socio2_monto: numeric("socio2_monto", { precision: 12, scale: 2 }).notNull(),
+  reserva_pct: numeric("reserva_pct", { precision: 5, scale: 2 }).notNull(),
+  reserva_monto: numeric("reserva_monto", { precision: 12, scale: 2 }).notNull(),
+  notas: text("notas"),
+  created_at: timestamp("created_at", { withTimezone: true }).defaultNow(),
+});
+
 export const transacciones = pgTable("transacciones", {
   id: uuid("id").primaryKey().defaultRandom(),
   proyecto_id: uuid("proyecto_id").references(() => proyectos.id, { onDelete: "set null" }),
+  reparto_id: uuid("reparto_id").references(() => repartosSocios.id, { onDelete: "cascade" }),
   tipo: tipoTransaccionEnum("tipo").notNull(),
   categoria: text("categoria").notNull(),
   monto: numeric("monto", { precision: 12, scale: 2 }).notNull(),
   moneda: monedaEnum("moneda").notNull().default("ARS"),
   metodo_pago: metodoPagoEnum("metodo_pago").notNull().default("Transferencia"),
   estado: estadoPagoEnum("estado").notNull().default("Pagado"),
+  es_operativo: boolean("es_operativo").notNull().default(true),
   descripcion: text("descripcion"),
   comprobante_url: text("comprobante_url"),
   fecha_transaccion: timestamp("fecha_transaccion", { withTimezone: true }).defaultNow(),
@@ -282,9 +302,17 @@ export const bovedaSeguridadRelations = relations(bovedaSeguridad, ({ one }) => 
   }),
 }));
 
+export const repartosSociosRelations = relations(repartosSocios, ({ many }) => ({
+  transacciones: many(transacciones),
+}));
+
 export const transaccionesRelations = relations(transacciones, ({ one }) => ({
   proyecto: one(proyectos, {
     fields: [transacciones.proyecto_id],
     references: [proyectos.id],
+  }),
+  reparto: one(repartosSocios, {
+    fields: [transacciones.reparto_id],
+    references: [repartosSocios.id],
   }),
 }));

@@ -32,7 +32,7 @@ import { CategoriaFinanzas } from "@/types/database";
 import { ComprobanteViewerModal } from "./ComprobanteViewerModal";
 import { PeriodoFilterDropdown } from "./PeriodoFilterDropdown";
 
-interface TransaccionItem {
+export interface TransaccionItem {
   id: string;
   tipo: "Ingreso" | "Egreso";
   categoria: string;
@@ -40,6 +40,8 @@ interface TransaccionItem {
   moneda: "ARS" | "USDT";
   metodo_pago: string;
   estado: "Pagado" | "Pendiente";
+  es_operativo?: boolean;
+  reparto_id?: string | null;
   descripcion?: string | null;
   comprobante_url?: string | null;
   fecha_transaccion?: string;
@@ -723,6 +725,11 @@ export function FinanzasTable({ transacciones, categorias = [] }: Props) {
                             <FolderGit2 className="w-3 h-3 mr-1 shrink-0" />
                             {t.proyectos?.clientes?.nombre_razon_social ||
                               "Proyecto Eliminado"}
+                          </span>
+                        )}
+                        {t.es_operativo === false && (
+                          <span className="inline-flex items-center w-fit mt-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/20">
+                            {t.reparto_id ? "Reparto Socios" : "No Operativo"}
                           </span>
                         )}
                         {t.comprobante_url && (

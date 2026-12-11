@@ -1,26 +1,52 @@
 "use client";
 
 import { useState } from "react";
-import { FinanzasTable } from "./FinanzasTable";
+import { FinanzasTable, TransaccionItem } from "./FinanzasTable";
 import { RentabilidadTable } from "./RentabilidadTable";
 import { FinanzasGraficaEvolucion } from "./FinanzasGraficaEvolucion";
+import { RepartoSociosPanel } from "./RepartoSociosPanel";
 import { TransaccionFormModal } from "./TransaccionFormModal";
 import { GestionarCategoriasFinanzasModal } from "./GestionarCategoriasFinanzasModal";
-import { RentabilidadProyecto, CategoriaFinanzas } from "@/types/database";
-import { DollarSign, Briefcase, Receipt, PieChart, BarChart3, Tags, Plus } from "lucide-react";
+import {
+  RentabilidadProyecto,
+  CategoriaFinanzas,
+  RepartoSocios,
+} from "@/types/database";
+import { RepartoSociosPorcentajes } from "@/utils/repartoSocios";
+import {
+  DollarSign,
+  Receipt,
+  PieChart,
+  BarChart3,
+  Tags,
+  Plus,
+  Users,
+} from "lucide-react";
 
 interface Props {
-  transacciones: any[];
+  transacciones: TransaccionItem[];
   rentabilidad: RentabilidadProyecto[];
   categorias?: CategoriaFinanzas[];
+  repartos?: RepartoSocios[];
+  repartoConfig?: RepartoSociosPorcentajes;
 }
 
 export function FinanzasDashboard({
   transacciones,
   rentabilidad,
   categorias = [],
+  repartos = [],
+  repartoConfig = {
+    socio1Nombre: "Ulises",
+    socio1Pct: 40,
+    socio2Nombre: "Gabriel",
+    socio2Pct: 40,
+    reservaPct: 20,
+  },
 }: Props) {
-  const [activeTab, setActiveTab] = useState<"movimientos" | "evolucion" | "rentabilidad">("movimientos");
+  const [activeTab, setActiveTab] = useState<
+    "movimientos" | "evolucion" | "rentabilidad" | "reparto"
+  >("movimientos");
 
   return (
     <div className="space-y-5 sm:space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-10">
@@ -124,6 +150,30 @@ export function FinanzasDashboard({
               {rentabilidad.length}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("reparto")}
+            className={`min-h-[44px] flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all shrink-0 active:scale-95 ${
+              activeTab === "reparto"
+                ? "bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-md shadow-violet-950/20"
+                : "text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800/60"
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span>Reparto Socios</span>
+            {repartos.length > 0 && (
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+                  activeTab === "reparto"
+                    ? "bg-white/20 text-white"
+                    : "bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-400"
+                }`}
+              >
+                {repartos.length}
+              </span>
+            )}
+          </button>
         </div>
       </div>
 
@@ -132,6 +182,12 @@ export function FinanzasDashboard({
         <FinanzasTable transacciones={transacciones} categorias={categorias} />
       ) : activeTab === "evolucion" ? (
         <FinanzasGraficaEvolucion transacciones={transacciones} />
+      ) : activeTab === "reparto" ? (
+        <RepartoSociosPanel
+          transacciones={transacciones}
+          repartos={repartos}
+          configInicial={repartoConfig}
+        />
       ) : (
         <RentabilidadTable proyectos={rentabilidad} />
       )}
