@@ -15,6 +15,8 @@ import {
   Calendar,
   FileCheck,
   PiggyBank,
+  RefreshCw,
+  X,
 } from "lucide-react";
 import {
   RepartoSocios,
@@ -233,6 +235,7 @@ export function RepartoSociosPanel({
     if (!file) return;
     setUploadingTxId(txId);
     setErrorMsg(null);
+    setSuccessMsg(null);
     try {
       const fd = new FormData();
       fd.append("file", file);
@@ -242,9 +245,29 @@ export function RepartoSociosPanel({
         setErrorMsg(res.error || "No se pudo guardar el comprobante.");
         return;
       }
+      setSuccessMsg("Comprobante actualizado correctamente.");
       router.refresh();
     } catch {
       setErrorMsg("Error al subir el comprobante de transferencia.");
+    } finally {
+      setUploadingTxId(null);
+    }
+  };
+
+  const handleQuitarComprobante = async (txId: string) => {
+    setUploadingTxId(txId);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await adjuntarComprobanteTransaccionAction(txId, null);
+      if (!res.success) {
+        setErrorMsg(res.error || "No se pudo quitar el comprobante.");
+        return;
+      }
+      setSuccessMsg("Comprobante eliminado. Puedes adjuntar el archivo correcto.");
+      router.refresh();
+    } catch {
+      setErrorMsg("Error al quitar el comprobante.");
     } finally {
       setUploadingTxId(null);
     }
@@ -626,7 +649,7 @@ export function RepartoSociosPanel({
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-bold text-slate-900 dark:text-white">
-                        {formatFechaHoraArgentina(r.fecha_reparto)} hs
+                        {formatFechaHoraArgentina(r.fecha_reparto)}
                       </span>
                       <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/20">
                         {r.socio1_pct}% / {r.socio2_pct}% / {r.reserva_pct}%
@@ -721,16 +744,50 @@ export function RepartoSociosPanel({
                           {tx.descripcion || formatARS(tx.monto)}
                         </span>
                         {tx.comprobante_url ? (
-                          <ComprobanteViewerModal
-                            url={tx.comprobante_url}
-                            descripcion={tx.descripcion || "Comprobante reparto"}
-                            triggerButton={
-                              <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer">
-                                <FileCheck className="w-3.5 h-3.5" />
-                                <span>Ver comprobante</span>
-                              </span>
-                            }
-                          />
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <ComprobanteViewerModal
+                              url={tx.comprobante_url}
+                              descripcion={tx.descripcion || "Comprobante reparto"}
+                              triggerButton={
+                                <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer">
+                                  <FileCheck className="w-3.5 h-3.5" />
+                                  <span>Ver</span>
+                                </span>
+                              }
+                            />
+                            <label
+                              className="inline-flex items-center gap-1 font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                              title="Reemplazar por el comprobante correcto"
+                            >
+                              {uploadingTxId === tx.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3 h-3" />
+                              )}
+                              <span>Cambiar</span>
+                              <input
+                                type="file"
+                                accept="image/*,application/pdf"
+                                className="hidden"
+                                disabled={uploadingTxId === tx.id}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0] || null;
+                                  e.target.value = "";
+                                  handleAdjuntarComprobanteLuego(tx.id, file);
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => handleQuitarComprobante(tx.id)}
+                              disabled={uploadingTxId === tx.id}
+                              className="inline-flex items-center gap-0.5 font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer disabled:opacity-50"
+                              title="Quitar comprobante adjunto"
+                            >
+                              <X className="w-3 h-3" />
+                              <span>Quitar</span>
+                            </button>
+                          </div>
                         ) : (
                           <label className="inline-flex items-center gap-1 font-semibold text-cyan-600 dark:text-cyan-400 hover:underline cursor-pointer">
                             {uploadingTxId === tx.id ? (
@@ -743,12 +800,12 @@ export function RepartoSociosPanel({
                               type="file"
                               accept="image/*,application/pdf"
                               className="hidden"
-                              onChange={(e) =>
-                                handleAdjuntarComprobanteLuego(
-                                  tx.id,
-                                  e.target.files?.[0] || null
-                                )
-                              }
+                              disabled={uploadingTxId === tx.id}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0] || null;
+                                e.target.value = "";
+                                handleAdjuntarComprobanteLuego(tx.id, file);
+                              }}
                             />
                           </label>
                         )}
