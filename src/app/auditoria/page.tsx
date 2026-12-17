@@ -1,7 +1,7 @@
 import { getSession } from "@/utils/auth";
-import { getLogsAuditoria } from "@/app/actions/auditoria";
+import { getLogsAuditoria, canCurrentUserDeleteAuditLogs } from "@/app/actions/auditoria";
 import { AuditoriaTable } from "@/components/auditoria/AuditoriaTable";
-import { ShieldCheck, History } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import { redirect } from "next/navigation";
 import { Metadata } from "next";
 
@@ -20,7 +20,10 @@ export default async function AuditoriaPage() {
     redirect("/");
   }
 
-  const logs = await getLogsAuditoria();
+  const [logs, canDeleteLogs] = await Promise.all([
+    getLogsAuditoria(),
+    canCurrentUserDeleteAuditLogs(),
+  ]);
 
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-12">
@@ -40,7 +43,7 @@ export default async function AuditoriaPage() {
       </div>
 
       {/* Tabla y Filtros de Auditoría */}
-      <AuditoriaTable logs={logs} />
+      <AuditoriaTable logs={logs} canDeleteLogs={canDeleteLogs} />
     </div>
   );
 }

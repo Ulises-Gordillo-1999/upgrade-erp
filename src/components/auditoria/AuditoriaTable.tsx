@@ -1,32 +1,49 @@
 "use client";
 
 import { useState, useMemo } from "react";
+import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import { LogAuditoria } from "@/types/database";
+import { eliminarLogsAuditoria } from "@/app/actions/auditoria";
 import {
   ShieldCheck,
   Search,
-  Filter,
-  Calendar,
-  User,
   DollarSign,
   ShieldAlert,
   FolderGit2,
   UserCog,
   Activity,
-  Layers,
-  ArrowUpDown,
   Download,
+  Trash2,
+  Loader2,
+  AlertTriangle,
+  CheckCircle2,
+  X,
 } from "lucide-react";
 
 interface AuditoriaTableProps {
   logs: LogAuditoria[];
+  canDeleteLogs?: boolean;
 }
 
 type ModuloFiltro = "Todos" | "Finanzas" | "Boveda" | "Proyectos" | "Usuarios";
 
-export function AuditoriaTable({ logs }: AuditoriaTableProps) {
+export function AuditoriaTable({
+  logs,
+  canDeleteLogs = false,
+}: AuditoriaTableProps) {
+  const router = useRouter();
   const [moduloFiltro, setModuloFiltro] = useState<ModuloFiltro>("Todos");
   const [searchTerm, setSearchTerm] = useState("");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[] | null>(
+    null
+  );
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
 
   const filteredLogs = useMemo(() => {
     return logs.filter((log) => {
@@ -49,6 +66,91 @@ export function AuditoriaTable({ logs }: AuditoriaTableProps) {
       );
     });
   }, [logs, moduloFiltro, searchTerm]);
+
+  const validLogIdSet = useMemo(() => new Set(logs.map((l) => l.id)), [logs]);
+  const activeSelectedIds = useMemo(
+    () => selectedIds.filter((id) => validLogIdSet.has(id)),
+    [selectedIds, validLogIdSet]
+  );
+  const activeSelectedSet = useMemo(
+    () => new Set(activeSelectedIds),
+    [activeSelectedIds]
+  );
+
+  const allVisibleSelected =
+    canDeleteLogs &&
+    filteredLogs.length > 0 &&
+    filteredLogs.every((l) => activeSelectedSet.has(l.id));
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    const visibleIds = filteredLogs.map((l) => l.id);
+    if (visibleIds.length === 0) return;
+
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedIds((prev) => {
+        const merged = new Set(prev);
+        for (const id of visibleIds) merged.add(id);
+        return Array.from(merged);
+      });
+    }
+  };
+
+  const pendingDeleteLogs = useMemo(() => {
+    if (!pendingDeleteIds || pendingDeleteIds.length === 0) return [];
+    const targetSet = new Set(pendingDeleteIds);
+    return logs.filter((l) => targetSet.has(l.id));
+  }, [pendingDeleteIds, logs]);
+
+  const handleConfirmDelete = async () => {
+    if (!canDeleteLogs || !pendingDeleteIds || pendingDeleteIds.length === 0) {
+      return;
+    }
+    setIsDeleting(true);
+    setFeedback(null);
+    try {
+      const res = await eliminarLogsAuditoria(pendingDeleteIds);
+      if (!res.success) {
+        setFeedback({
+          type: "error",
+          message:
+            res.error ||
+            "No se pudieron eliminar los registros seleccionados.",
+        });
+        setPendingDeleteIds(null);
+        return;
+      }
+
+      const deletedSet = new Set(pendingDeleteIds);
+      setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      setPendingDeleteIds(null);
+      const count = res.deletedCount ?? pendingDeleteIds.length;
+      setFeedback({
+        type: "success",
+        message:
+          count === 1
+            ? "Se eliminó 1 registro de auditoría."
+            : `Se eliminaron ${count} registros de auditoría.`,
+      });
+      router.refresh();
+    } catch {
+      setFeedback({
+        type: "error",
+        message: "Ocurrió un error inesperado al eliminar de auditoría.",
+      });
+      setPendingDeleteIds(null);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   // Contadores rápidos
   const conteoModulos = useMemo(() => {
@@ -321,6 +423,61 @@ export function AuditoriaTable({ logs }: AuditoriaTableProps) {
             </button>
           </div>
         </div>
+
+        {/* Barra de feedback o acción por lotes (solo usuario autorizado) */}
+        {feedback && (
+          <div
+            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs ${
+              feedback.type === "success"
+                ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
+                : "bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-300"
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {feedback.type === "success" ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{feedback.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              aria-label="Cerrar aviso"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {canDeleteLogs && activeSelectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25">
+            <span className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+              {activeSelectedIds.length === 1
+                ? "1 movimiento seleccionado para eliminar"
+                : `${activeSelectedIds.length} movimientos seleccionados para eliminar`}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                Limpiar selección
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteIds(activeSelectedIds)}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Eliminar seleccionados ({activeSelectedIds.length})</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Tabla Desktop */}
@@ -329,18 +486,32 @@ export function AuditoriaTable({ logs }: AuditoriaTableProps) {
           <table className="w-full text-left text-sm border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-950/50 text-slate-500 dark:text-zinc-400 font-semibold text-xs uppercase tracking-wider">
+                {canDeleteLogs && (
+                  <th className="py-3 pl-4 pr-2 w-10">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisible}
+                      aria-label="Seleccionar todos los registros visibles"
+                      className="w-4 h-4 rounded border-slate-300 dark:border-zinc-700 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                    />
+                  </th>
+                )}
                 <th className="py-3 px-4">Fecha y Hora</th>
                 <th className="py-3 px-4">Usuario</th>
                 <th className="py-3 px-4">Módulo</th>
                 <th className="py-3 px-4">Acción Realizada</th>
                 <th className="py-3 px-4">Detalle de Operación</th>
+                {canDeleteLogs && (
+                  <th className="py-3 px-4 text-right w-16">Acción</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/60">
               {filteredLogs.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={canDeleteLogs ? 7 : 5}
                     className="py-12 text-center text-slate-400 dark:text-zinc-500"
                   >
                     <ShieldCheck className="w-12 h-12 mx-auto mb-2 opacity-30" />
@@ -356,11 +527,28 @@ export function AuditoriaTable({ logs }: AuditoriaTableProps) {
               ) : (
                 filteredLogs.map((log) => {
                   const fh = formatFechaHora(log.created_at);
+                  const isSelected = activeSelectedSet.has(log.id);
                   return (
                     <tr
                       key={log.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-zinc-800/40 transition-colors"
+                      className={`transition-colors ${
+                        isSelected
+                          ? "bg-rose-500/[0.06] dark:bg-rose-950/20"
+                          : "hover:bg-slate-50/80 dark:hover:bg-zinc-800/40"
+                      }`}
                     >
+                      {canDeleteLogs && (
+                        <td className="py-3 pl-4 pr-2 align-middle">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectOne(log.id)}
+                            aria-label={`Seleccionar registro ${log.accion}`}
+                            className="w-4 h-4 rounded border-slate-300 dark:border-zinc-700 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                          />
+                        </td>
+                      )}
+
                       {/* Fecha y Hora */}
                       <td className="py-3 px-4 whitespace-nowrap text-xs">
                         <div className="font-medium text-slate-900 dark:text-zinc-200">
@@ -404,6 +592,20 @@ export function AuditoriaTable({ logs }: AuditoriaTableProps) {
                       <td className="py-3 px-4 text-xs text-slate-600 dark:text-zinc-300 max-w-md break-words">
                         {log.detalle}
                       </td>
+
+                      {canDeleteLogs && (
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteIds([log.id])}
+                            className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                            title="Eliminar este registro de auditoría"
+                            aria-label={`Eliminar registro ${log.accion}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -415,6 +617,20 @@ export function AuditoriaTable({ logs }: AuditoriaTableProps) {
 
       {/* Tarjetas Mobile */}
       <div className="md:hidden space-y-3">
+        {canDeleteLogs && filteredLogs.length > 0 && (
+          <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800">
+            <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-zinc-300 min-h-[44px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={toggleSelectAllVisible}
+                className="w-4 h-4 rounded border-slate-300 dark:border-zinc-700 text-rose-600 focus:ring-rose-500"
+              />
+              <span>Seleccionar visibles ({filteredLogs.length})</span>
+            </label>
+          </div>
+        )}
+
         {filteredLogs.length === 0 ? (
           <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-8 text-center text-slate-400 dark:text-zinc-500">
             <ShieldCheck className="w-10 h-10 mx-auto mb-2 opacity-30" />
@@ -423,19 +639,33 @@ export function AuditoriaTable({ logs }: AuditoriaTableProps) {
         ) : (
           filteredLogs.map((log) => {
             const fh = formatFechaHora(log.created_at);
+            const isSelected = activeSelectedSet.has(log.id);
             return (
               <div
                 key={log.id}
-                className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-sm space-y-3"
+                className={`bg-white dark:bg-zinc-900 border rounded-2xl p-4 shadow-sm space-y-3 ${
+                  isSelected
+                    ? "border-rose-500/50 bg-rose-500/[0.04]"
+                    : "border-slate-200 dark:border-zinc-800"
+                }`}
               >
                 <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-2.5">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {canDeleteLogs && (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectOne(log.id)}
+                        aria-label={`Seleccionar registro ${log.accion}`}
+                        className="w-4 h-4 rounded border-slate-300 dark:border-zinc-700 text-rose-600 focus:ring-rose-500 shrink-0"
+                      />
+                    )}
                     {getModuloBadge(log.modulo)}
-                    <span className="font-semibold text-xs text-slate-800 dark:text-zinc-200">
+                    <span className="font-semibold text-xs text-slate-800 dark:text-zinc-200 truncate">
                       {log.accion}
                     </span>
                   </div>
-                  <span className="text-[11px] text-slate-400 dark:text-zinc-500 font-mono">
+                  <span className="text-[11px] text-slate-400 dark:text-zinc-500 font-mono shrink-0">
                     {fh.fecha} {fh.hora}
                   </span>
                 </div>
@@ -451,12 +681,119 @@ export function AuditoriaTable({ logs }: AuditoriaTableProps) {
                     </span>
                     {getRolBadge(log.usuario_rol)}
                   </div>
+
+                  {canDeleteLogs && (
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteIds([log.id])}
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                      aria-label={`Eliminar registro ${log.accion}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })
         )}
       </div>
+
+      {/* Modal Portal de Confirmación de Borrado (solo usuario autorizado) */}
+      {canDeleteLogs &&
+        pendingDeleteLogs.length > 0 &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150"
+            onClick={() => !isDeleting && setPendingDeleteIds(null)}
+          >
+            <div
+              className="w-full max-w-md bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                      {pendingDeleteLogs.length === 1
+                        ? "Eliminar registro de auditoría"
+                        : `Eliminar ${pendingDeleteLogs.length} registros de auditoría`}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                      Acción exclusiva habilitada para tu usuario
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setPendingDeleteIds(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 disabled:opacity-50"
+                  aria-label="Cerrar confirmación"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3">
+                <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
+                  Se eliminarán de forma permanente y silenciosa (sin dejar otro
+                  registro en el historial). Esta operación no se puede deshacer.
+                </p>
+
+                <div className="max-h-44 overflow-y-auto space-y-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800">
+                  {pendingDeleteLogs.slice(0, 5).map((item) => (
+                    <div
+                      key={item.id}
+                      className="text-[11px] text-slate-700 dark:text-zinc-300 border-b last:border-b-0 border-slate-200/70 dark:border-zinc-800/70 pb-1.5 last:pb-0"
+                    >
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {item.modulo} • {item.accion}:
+                      </span>{" "}
+                      <span className="text-slate-500 dark:text-zinc-400 line-clamp-1">
+                        {item.detalle}
+                      </span>
+                    </div>
+                  ))}
+                  {pendingDeleteLogs.length > 5 && (
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 pt-1">
+                      ...y {pendingDeleteLogs.length - 5} registros más.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50/70 dark:bg-zinc-950/60 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setPendingDeleteIds(null)}
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={handleConfirmDelete}
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  {isDeleting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>Eliminar definitivamente</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

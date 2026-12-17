@@ -35,6 +35,10 @@ import {
   calcularCajaDisponibleARS,
   calcularDistribucionSocios,
 } from "../src/utils/repartoSocios";
+import {
+  canDeleteAuditLogs,
+  filtrarUuidsValidos,
+} from "../src/utils/auditoriaPermisos";
 
 const ROOT = process.cwd();
 
@@ -947,4 +951,99 @@ test("regresión v1.33.0: dashboard excluye movimientos no operativos y reparto 
   assert.match(finSrc, /async function ejecutarRepartoSociosAction/);
   assert.match(finSrc, /db\.transaction\(async \(tx\)/);
   assert.match(finSrc, /es_operativo:\s*false/);
+});
+
+// ============================================================================
+// 9. PRUEBAS UNITARIAS Y SEGURIDAD: Borrado Exclusivo Auditoría (v1.34.0)
+// ============================================================================
+
+test("auditoriaPermisos: fail-closed y valida únicamente al SuperAdmin dueño en AUDIT_OWNER_EMAIL", () => {
+  // Sin variable configurada -> bloqueado para todos
+  assert.equal(
+    canDeleteAuditLogs(
+      { id: "u1", email: "owner@example.com", rol: "SuperAdmin" },
+      undefined
+    ),
+    false
+  );
+  assert.equal(
+    canDeleteAuditLogs(
+      { id: "u1", email: "owner@example.com", rol: "SuperAdmin" },
+      "   "
+    ),
+    false
+  );
+
+  // Otro SuperAdmin distinto al dueño configurado -> bloqueado
+  assert.equal(
+    canDeleteAuditLogs(
+      { id: "u2", email: "socio2@example.com", rol: "SuperAdmin" },
+      "owner@example.com"
+    ),
+    false
+  );
+
+  // Mismo correo pero rol Admin/Tecnico -> bloqueado
+  assert.equal(
+    canDeleteAuditLogs(
+      { id: "u1", email: "owner@example.com", rol: "Admin" },
+      "owner@example.com"
+    ),
+    false
+  );
+
+  // Coincidencia exacta (case-insensitive / espacios) + SuperAdmin -> autorizado
+  assert.equal(
+    canDeleteAuditLogs(
+      { id: "u1", email: "Owner@Example.com ", rol: "SuperAdmin" },
+      ' "owner@example.com" '
+    ),
+    true
+  );
+});
+
+test("filtrarUuidsValidos: sanitiza y deduplica UUIDs bloqueando entradas inválidas", () => {
+  const validA = "8dfed390-d7bb-4a38-87d6-983e7860dc69";
+  const validB = "265fb623-69fd-4398-80a6-70d8b169c9a2";
+  const result = filtrarUuidsValidos([
+    validA,
+    validA.toUpperCase(),
+    "no-es-uuid",
+    "'; DROP TABLE auditoria; --",
+    validB,
+    null,
+  ]);
+  assert.deepEqual(result, [validA, validB]);
+});
+
+test("seguridad v1.34.0: auditoria.ts verifica DB activo+SuperAdmin+AUDIT_OWNER_EMAIL, borra silenciosamente y UI no expone correos", () => {
+  const actSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/actions/auditoria.ts"),
+    "utf8"
+  );
+  assert.match(actSrc, /process\.env\.AUDIT_OWNER_EMAIL/);
+  assert.match(actSrc, /dbUser\.activo/);
+  assert.match(actSrc, /canDeleteAuditLogs/);
+
+  // Borrado silencioso: eliminarLogsAuditoria no invoca registrarAuditoria
+  const fnStart = actSrc.indexOf("export async function eliminarLogsAuditoria");
+  assert.ok(fnStart >= 0);
+  const fnBody = actSrc.slice(fnStart);
+  assert.doesNotMatch(fnBody, /registrarAuditoria\s*\(/);
+
+  // El cliente nunca recibe AUDIT_OWNER_EMAIL ni muestra borrado si !canDeleteLogs
+  const pageSrc = fs.readFileSync(
+    path.join(ROOT, "src/app/auditoria/page.tsx"),
+    "utf8"
+  );
+  assert.match(pageSrc, /canCurrentUserDeleteAuditLogs/);
+  assert.match(pageSrc, /canDeleteLogs=\{canDeleteLogs\}/);
+
+  const tableSrc = fs.readFileSync(
+    path.join(ROOT, "src/components/auditoria/AuditoriaTable.tsx"),
+    "utf8"
+  );
+  assert.doesNotMatch(tableSrc, /AUDIT_OWNER_EMAIL/);
+  assert.match(tableSrc, /createPortal/);
+  assert.match(tableSrc, /canDeleteLogs/);
 });
